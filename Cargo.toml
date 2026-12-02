@@ -7,8 +7,12 @@ license = "GPL-3.0-or-later"
 repository = "https://github.com/diegopn/potoo-glossa-interpreter"
 homepage = "https://diegopn.github.io/potoo-site/manual/glossa/"
 readme = "README.md"
-description = "An evaluation scaffold for a Rust implementation of Glossa, a Greek curriculum pseudolanguage."
+description = "An independent Rust interpreter library and CLI for the Greek Glossa pseudolanguage."
 
 [lib]
 name = "potoo_glossa_interpreter"
 path = "src/lib.rs"
+
+[[bin]]
+name = "potoo-glossa"
+path = "src/bin/potoo-glossa.rs"
