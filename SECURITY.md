@@ -10,4 +10,6 @@ For other project concerns, see [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_
 
 ## Current scope
 
-This repository contains only a minimal Rust crate scaffold. It does not parse or execute Glossa source and has no language runtime or sandbox. This policy must be updated before source execution is introduced.
+The language runtime evaluates Glossa source in memory and delegates input and output to a `Host`; it does not expose filesystem, network, or process operations. The CLI reads the source file supplied by the user. The parser limits nested blocks and expressions to 256 levels; the runtime limits active subprogram calls to 256 and total live cells and execution steps to one million.
+
+These limits reduce accidental resource exhaustion but do not make arbitrary host implementations or embedding applications a security sandbox. Hosts are responsible for constraining any effects they expose.
