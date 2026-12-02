@@ -58,6 +58,7 @@ Use Rust 1.93 or later. From the repository root, run:
 
     cargo fmt --all -- --check
     cargo check --locked
+    cargo test --locked
 
 No prebuilt release has been published.
 
