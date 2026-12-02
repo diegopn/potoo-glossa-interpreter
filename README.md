@@ -34,7 +34,7 @@ Procedures and typed functions support scalar and whole-array parameters, local 
 
 The textbook says selection cases may use ranges but does not establish one spelling. This implementation accepts `ΠΕΡΙΠΤΩΣΗ ΑΠΟ start ΜΕΧΡΙ end` and `start..end` as inclusive range forms. Decimal points and unambiguous decimal commas are accepted in real literals. The textbook lists trigonometric functions without an angle unit; radians are an implementation convention.
 
-## Use as a library
+## Library API
 
 The crate exposes `parse`, `execute`, and `run`. A host supplies input and output, so an embedding application can connect the language to its own interface. Execution is isolated from filesystem, network, and process operations.
 
@@ -60,9 +60,110 @@ Use Rust 1.93 or later. From the repository root, run:
     cargo check --locked
     cargo test --locked
 
-## Prebuilt binaries
+## Install a prebuilt runner
 
-Tagged releases publish command-line archives for Linux x86_64, Windows x86_64, Intel macOS x86_64, and Apple silicon macOS arm64. Unix downloads are `.tar.gz` files; Windows downloads are `.zip` files. Each archive contains the interpreter executable and its license. Verify downloads with the `SHA256SUMS` file attached to each [GitHub Release](https://github.com/diegopn/potoo-glossa-interpreter/releases).
+The v0.1.0 release provides native command-line packages for Linux x86_64 (GNU), Windows x86_64 (MSVC), Intel macOS x86_64, and Apple silicon macOS arm64. Download your platform's archive and `SHA256SUMS` from the [latest release](https://github.com/diegopn/potoo-glossa-interpreter/releases/latest), then run the matching commands below from the folder containing both files. Each archive contains `potoo-glossa` (or `potoo-glossa.exe` on Windows) and the repository license. Replace `program.glossa` with your source file.
+
+### Linux x86_64 (GNU)
+
+```sh
+set -euo pipefail
+archive="potoo-glossa-interpreter-v0.1.0-x86_64-unknown-linux-gnu.tar.gz"
+grep -F "  $archive" SHA256SUMS | sha256sum --check -
+tar -xzf "$archive"
+mkdir -p "$HOME/.local/bin"
+install -m 755 "${archive%.tar.gz}/potoo-glossa" "$HOME/.local/bin/potoo-glossa"
+export PATH="$HOME/.local/bin:$PATH"
+potoo-glossa program.glossa
+```
+
+To keep the command available in new Linux sessions, add the `export PATH="$HOME/.local/bin:$PATH"` line to your shell profile.
+
+### Windows x86_64 (MSVC, PowerShell)
+
+```powershell
+$archive = "potoo-glossa-interpreter-v0.1.0-x86_64-pc-windows-msvc.zip"
+$line = Get-Content .\SHA256SUMS | Where-Object { $_.EndsWith("  $archive") } | Select-Object -First 1
+if (-not $line) { throw "No SHA256SUMS entry found for $archive" }
+$expected = ($line -split '\s+')[0]
+$actual = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+if ($actual -ne $expected) { throw "SHA-256 mismatch for $archive" }
+$installDir = Join-Path $env:USERPROFILE ".local\bin"
+New-Item -ItemType Directory -Force $installDir | Out-Null
+Expand-Archive -LiteralPath $archive -DestinationPath $installDir
+$exe = Join-Path $installDir "potoo-glossa-interpreter-v0.1.0-x86_64-pc-windows-msvc\potoo-glossa.exe"
+& $exe .\program.glossa
+```
+
+To run `potoo-glossa.exe` from any folder, add `$env:USERPROFILE\.local\bin\potoo-glossa-interpreter-v0.1.0-x86_64-pc-windows-msvc` to your user `Path` environment variable in Windows Settings.
+
+### Intel macOS x86_64
+
+```sh
+set -euo pipefail
+archive="potoo-glossa-interpreter-v0.1.0-x86_64-apple-darwin.tar.gz"
+grep -F "  $archive" SHA256SUMS | shasum -a 256 -c -
+tar -xzf "$archive"
+mkdir -p "$HOME/.local/bin"
+install -m 755 "${archive%.tar.gz}/potoo-glossa" "$HOME/.local/bin/potoo-glossa"
+export PATH="$HOME/.local/bin:$PATH"
+potoo-glossa program.glossa
+```
+
+### Apple silicon macOS arm64
+
+```sh
+set -euo pipefail
+archive="potoo-glossa-interpreter-v0.1.0-aarch64-apple-darwin.tar.gz"
+grep -F "  $archive" SHA256SUMS | shasum -a 256 -c -
+tar -xzf "$archive"
+mkdir -p "$HOME/.local/bin"
+install -m 755 "${archive%.tar.gz}/potoo-glossa" "$HOME/.local/bin/potoo-glossa"
+export PATH="$HOME/.local/bin:$PATH"
+potoo-glossa program.glossa
+```
+
+On macOS, add the `export PATH="$HOME/.local/bin:$PATH"` line to `~/.zprofile` to keep the command available in future sessions.
+
+## Install from source
+
+With Rust 1.93 or later and network access, Cargo can install the command from the v0.1.0 source:
+
+```sh
+cargo install --git https://github.com/diegopn/potoo-glossa-interpreter.git --tag v0.1.0 --locked --bin potoo-glossa
+```
+
+## Use as a Rust library
+
+Add the crate as a dependency:
+
+```toml
+[dependencies]
+potoo-glossa-interpreter = { git = "https://github.com/diegopn/potoo-glossa-interpreter.git", tag = "v0.1.0" }
+```
+
+Use `run` with the provided console host, or implement `Host` to connect input and output to your application:
+
+```rust
+use potoo_glossa_interpreter::{ConsoleHost, run};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let source = r#"ΠΡΟΓΡΑΜΜΑ Hello
+ΑΡΧΗ
+    ΓΡΑΨΕ "Hello from ΓΛΩΣΣΑ"
+ΤΕΛΟΣ_ΠΡΟΓΡΑΜΜΑΤΟΣ"#;
+    run(source, &mut ConsoleHost)?;
+    Ok(())
+}
+```
+
+## DOI and citation
+
+No DOI is listed for this release. Until one is assigned, cite the versioned [GitHub release](https://github.com/diegopn/potoo-glossa-interpreter/releases/tag/v0.1.0).
+
+Suggested reference (ABNT NBR 6023:2018):
+
+> NASCIMENTO, Diego Pereira do. *Glossa interpreter v0.1.0*. 2026. Programa de computador. Disponível em: https://github.com/diegopn/potoo-glossa-interpreter/releases/tag/v0.1.0. Acesso em: 2 dez. 2026.
 
 ## License
 
