@@ -291,6 +291,24 @@ fn lex(source: &str) -> Result<Vec<Token>, Vec<Diagnostic>> {
             continue;
         }
 
+        if character == '&'
+            && characters[..index]
+                .iter()
+                .rev()
+                .take_while(|previous| **previous != '\n' && **previous != '\r')
+                .all(|previous| previous.is_whitespace())
+        {
+            if tokens
+                .last()
+                .is_some_and(|token: &Token| token.kind == TokenKind::Newline)
+            {
+                tokens.pop();
+            }
+            index += 1;
+            column += 1;
+            continue;
+        }
+
         if character == '!' {
             while index < characters.len() && characters[index] != '\n' {
                 index += 1;
