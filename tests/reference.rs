@@ -112,6 +112,26 @@ logic <- ΟΧΙ ΨΕΥΔΗΣ ΚΑΙ 2 < 3 Ή 4 = 5
     assert_eq!(values[10], Value::Logical(true));
 }
 
+#[test]
+fn logical_operator_precedence_applies_not_then_and_then_or() {
+    let source = r#"
+ΠΡΟΓΡΑΜΜΑ ΛογικήΠροτεραιότητα
+ΜΕΤΑΒΛΗΤΕΣ
+ΛΟΓΙΚΕΣ: όχιΚαι, ήΚαι
+ΑΡΧΗ
+όχιΚαι <- ΟΧΙ ΑΛΗΘΗΣ ΚΑΙ ΨΕΥΔΗΣ
+ήΚαι <- ΑΛΗΘΗΣ Ή ΑΛΗΘΗΣ ΚΑΙ ΨΕΥΔΗΣ
+ΓΡΑΨΕ όχιΚαι, ήΚαι
+ΤΕΛΟΣ_ΠΡΟΓΡΑΜΜΑΤΟΣ
+"#;
+    let host = execute(source, []);
+
+    assert_eq!(
+        host.output,
+        vec![vec![Value::Logical(false), Value::Logical(true)]]
+    );
+}
+
 fn as_real(value: &Value) -> f64 {
     match value {
         Value::Real(value) => *value,

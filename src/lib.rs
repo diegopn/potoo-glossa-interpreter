@@ -1262,7 +1262,7 @@ impl Parser {
                 Ok(Expression::Literal(Value::Logical(false), token.span))
             }
             TokenKind::Word(word) if word == "ΟΧΙ" => {
-                let value = self.expression(2)?;
+                let value = self.expression(3)?;
                 Ok(Expression::Unary {
                     operator: word,
                     value: Box::new(value),
