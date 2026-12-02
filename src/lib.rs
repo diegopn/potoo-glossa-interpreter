@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use std::{collections::HashMap, fmt, io};
+use std::{collections::HashMap, fmt, io, sync::Arc};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Span {
@@ -57,7 +57,7 @@ pub struct Program {
     constants: Vec<Constant>,
     declarations: Vec<Declaration>,
     statements: Vec<Statement>,
-    routines: HashMap<String, Routine>,
+    routines: HashMap<String, Arc<Routine>>,
 }
 
 #[derive(Clone, Debug)]
@@ -263,15 +263,14 @@ fn is_combining_mark(character: char) -> bool {
 }
 
 fn lex(source: &str) -> Result<Vec<Token>, Vec<Diagnostic>> {
-    let characters: Vec<char> = source.chars().collect();
     let mut tokens = Vec::new();
-    let mut index = 0;
     let mut line = 1;
     let mut column = 1;
     let mut diagnostics = Vec::new();
+    let mut line_prefix_is_whitespace = true;
+    let mut characters = source.char_indices().peekable();
 
-    while index < characters.len() {
-        let character = characters[index];
+    while let Some((start, character)) = characters.next() {
         let span = Span { line, column };
 
         if character == '\n' {
@@ -279,58 +278,57 @@ fn lex(source: &str) -> Result<Vec<Token>, Vec<Diagnostic>> {
                 kind: TokenKind::Newline,
                 span,
             });
-            index += 1;
             line += 1;
             column = 1;
+            line_prefix_is_whitespace = true;
             continue;
         }
 
-        if character == '\r' || character.is_whitespace() {
-            index += 1;
+        if character == '\r' {
+            column += 1;
+            line_prefix_is_whitespace = true;
+            continue;
+        }
+
+        if character.is_whitespace() {
             column += 1;
             continue;
         }
 
-        if character == '&'
-            && characters[..index]
-                .iter()
-                .rev()
-                .take_while(|previous| **previous != '\n' && **previous != '\r')
-                .all(|previous| previous.is_whitespace())
-        {
+        if character == '&' && line_prefix_is_whitespace {
             if tokens
                 .last()
                 .is_some_and(|token: &Token| token.kind == TokenKind::Newline)
             {
                 tokens.pop();
             }
-            index += 1;
+            line_prefix_is_whitespace = false;
             column += 1;
             continue;
         }
 
+        line_prefix_is_whitespace = false;
+
         if character == '!' {
-            while index < characters.len() && characters[index] != '\n' {
-                index += 1;
+            column += 1;
+            while characters.peek().is_some_and(|(_, next)| *next != '\n') {
+                characters.next();
                 column += 1;
             }
             continue;
         }
 
         if character == '\'' {
-            index += 1;
             column += 1;
             let mut value = String::new();
             let mut closed = false;
-            while index < characters.len() {
-                let current = characters[index];
+            while let Some((_, current)) = characters.next() {
                 if current == '\'' {
-                    if characters.get(index + 1) == Some(&'\'') {
+                    if characters.peek().is_some_and(|(_, next)| *next == '\'') {
+                        characters.next();
                         value.push('\'');
-                        index += 2;
                         column += 2;
                     } else {
-                        index += 1;
                         column += 1;
                         closed = true;
                         break;
@@ -339,7 +337,6 @@ fn lex(source: &str) -> Result<Vec<Token>, Vec<Diagnostic>> {
                     break;
                 } else {
                     value.push(current);
-                    index += 1;
                     column += 1;
                 }
             }
@@ -358,16 +355,16 @@ fn lex(source: &str) -> Result<Vec<Token>, Vec<Diagnostic>> {
         }
 
         if character.is_alphabetic() {
-            let start = index;
-            while index < characters.len()
-                && (characters[index].is_alphanumeric()
-                    || characters[index] == '_'
-                    || is_combining_mark(characters[index]))
-            {
-                index += 1;
+            let mut end = start + character.len_utf8();
+            column += 1;
+            while characters.peek().is_some_and(|(_, next)| {
+                next.is_alphanumeric() || *next == '_' || is_combining_mark(*next)
+            }) {
+                let (next_start, next) = characters.next().expect("peeked character exists");
+                end = next_start + next.len_utf8();
                 column += 1;
             }
-            let word: String = characters[start..index].iter().collect();
+            let word = &source[start..end];
             tokens.push(Token {
                 kind: TokenKind::Word(canonical(&word)),
                 span,
@@ -376,42 +373,60 @@ fn lex(source: &str) -> Result<Vec<Token>, Vec<Diagnostic>> {
         }
 
         if character.is_ascii_digit()
-            || (character == '.' && characters.get(index + 1).is_some_and(char::is_ascii_digit))
+            || (character == '.'
+                && characters
+                    .peek()
+                    .is_some_and(|(_, next)| next.is_ascii_digit()))
         {
-            let start = index;
+            let mut end = start + character.len_utf8();
             let mut has_dot = false;
-            while index < characters.len() {
-                let current = characters[index];
+            if character == '.' {
+                has_dot = true;
+            }
+            column += 1;
+            loop {
+                let Some((next_start, current)) = characters.peek().copied() else {
+                    break;
+                };
                 if current.is_ascii_digit() {
-                    index += 1;
+                    let (_, current) = characters.next().expect("peeked character exists");
+                    end = next_start + current.len_utf8();
                     column += 1;
-                } else if current == '.' && !has_dot && characters.get(index + 1) != Some(&'.') {
+                } else if current == '.'
+                    && !has_dot
+                    && characters
+                        .clone()
+                        .nth(1)
+                        .is_none_or(|(_, following)| following != '.')
+                {
+                    let (_, current) = characters.next().expect("peeked character exists");
                     has_dot = true;
-                    index += 1;
+                    end = next_start + current.len_utf8();
                     column += 1;
                 } else {
                     break;
                 }
             }
-            let number: String = characters[start..index].iter().collect();
             tokens.push(Token {
-                kind: TokenKind::Number(number),
+                kind: TokenKind::Number(source[start..end].to_owned()),
                 span,
             });
             continue;
         }
 
-        let two: String = characters
-            .get(index..index + 2)
-            .unwrap_or(&[])
-            .iter()
-            .collect();
-        if ["<-", "<=", ">=", "<>", ".."].contains(&two.as_str()) {
+        let is_two_character_symbol = characters.peek().is_some_and(|(_, next)| {
+            matches!(
+                (character, *next),
+                ('<', '-') | ('<', '=') | ('>', '=') | ('<', '>') | ('.', '.')
+            )
+        });
+        if is_two_character_symbol {
+            let (next_start, next) = characters.next().expect("peeked symbol exists");
+            let end = next_start + next.len_utf8();
             tokens.push(Token {
-                kind: TokenKind::Symbol(two),
+                kind: TokenKind::Symbol(source[start..end].to_owned()),
                 span,
             });
-            index += 2;
             column += 2;
             continue;
         }
@@ -421,7 +436,6 @@ fn lex(source: &str) -> Result<Vec<Token>, Vec<Diagnostic>> {
                 kind: TokenKind::Symbol(character.to_string()),
                 span,
             });
-            index += 1;
             column += 1;
             continue;
         }
@@ -430,7 +444,6 @@ fn lex(source: &str) -> Result<Vec<Token>, Vec<Diagnostic>> {
             span,
             message: format!("unexpected character {character:?}"),
         });
-        index += 1;
         column += 1;
     }
 
@@ -560,15 +573,13 @@ impl Parser {
                 break;
             }
             let routine = self.routine()?;
-            if routines
-                .insert(routine.name.clone(), routine.clone())
-                .is_some()
-            {
+            if routines.contains_key(&routine.name) {
                 return Err(vec![Diagnostic {
                     span: routine.span,
                     message: format!("duplicate subprogram {}", routine.name),
                 }]);
             }
+            routines.insert(routine.name.clone(), Arc::new(routine));
         }
         Ok(Program {
             constants,
@@ -1460,18 +1471,18 @@ impl Cell {
     }
 }
 
-struct Machine {
+struct Machine<'a> {
     cells: HashMap<String, Cell>,
     constants: HashMap<String, Value>,
     global_constants: HashMap<String, Value>,
-    routines: HashMap<String, Routine>,
+    routines: &'a HashMap<String, Arc<Routine>>,
     steps: usize,
     call_depth: usize,
     allocated_cells: usize,
 }
 
-impl Machine {
-    fn new(program: &Program) -> Result<Self, RunError> {
+impl<'a> Machine<'a> {
+    fn new(program: &'a Program) -> Result<Self, RunError> {
         let mut cells = HashMap::new();
         let mut count = 0usize;
         let mut constants = HashMap::new();
@@ -1507,7 +1518,7 @@ impl Machine {
             cells,
             global_constants: constants.clone(),
             constants,
-            routines: program.routines.clone(),
+            routines: &program.routines,
             steps: 0,
             call_depth: 0,
             allocated_cells: count,
