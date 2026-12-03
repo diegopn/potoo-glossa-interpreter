@@ -18,6 +18,17 @@
   <img alt="CLI" src="https://img.shields.io/badge/CLI-6A4C93?style=for-the-badge">
 </p>
 
+Practice Greek school algorithms from the official ΓΛΩΣΣΑ textbook with a standalone runner or Rust library.
+
+**Key features**
+
+- Use textbook program structure, typed variables, constants, and one-based arrays.
+- Evaluate arithmetic, comparisons, logical operators, and textbook math functions.
+- Write branches, counted and conditional loops, procedures, and typed functions.
+- Pass scalar and whole-array arguments to recursive subprograms.
+- Provide ΓΡΑΨΕ and ΔΙΑΒΑΣΕ through the host; execution has no filesystem or network access.
+
+
 ΓΛΩΣΣΑ is the curricular pseudolanguage described in the official Greek Informatics textbook. This interpreter implements the programming language material in chapters 7–10 and remains independent of desktop interfaces. Compatibility with Potoo IDE has not been implemented or verified.
 
 ## Language reference
