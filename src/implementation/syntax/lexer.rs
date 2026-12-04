@@ -58,6 +58,8 @@ fn is_combining_mark(character: char) -> bool {
 }
 
 fn lex(source: &str) -> Result<Vec<Token>, Vec<Diagnostic>> {
+    let trailing_spaces = source.len() - source.trim_end_matches(' ').len();
+    let source = &source[..source.len() - trailing_spaces];
     let mut tokens = Vec::new();
     let mut line = 1;
     let mut column = 1;
@@ -242,6 +244,7 @@ fn lex(source: &str) -> Result<Vec<Token>, Vec<Diagnostic>> {
         column += 1;
     }
 
+    column += trailing_spaces;
     if diagnostics.is_empty() {
         tokens.push(Token {
             kind: TokenKind::End,
