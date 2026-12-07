@@ -436,3 +436,44 @@ number <- 'x'
         Err(RunError::Runtime(_))
     ));
 }
+
+#[test]
+fn control_flow_errors_keep_their_message_and_source_line() {
+    let cases = [
+        (
+            "ΠΡΟΓΡΑΜΜΑ ΛάθοςΑν\nΑΡΧΗ\nΑΝ 1 ΤΟΤΕ\nΓΡΑΨΕ 1\nΤΕΛΟΣ_ΑΝ\nΤΕΛΟΣ_ΠΡΟΓΡΑΜΜΑΤΟΣ",
+            "condition must have logical type",
+            3,
+        ),
+        (
+            "ΠΡΟΓΡΑΜΜΑ ΛάθοςΕπιλογή\nΑΡΧΗ\nΕΠΙΛΕΞΕ 1\nΠΕΡΙΠΤΩΣΗ 'x'\nΓΡΑΨΕ 1\nΤΕΛΟΣ_ΕΠΙΛΟΓΩΝ\nΤΕΛΟΣ_ΠΡΟΓΡΑΜΜΑΤΟΣ",
+            "comparison requires values of compatible types",
+            4,
+        ),
+        (
+            "ΠΡΟΓΡΑΜΜΑ ΛάθοςΌσο\nΑΡΧΗ\nΟΣΟ 1 ΕΠΑΝΑΛΑΒΕ\nΓΡΑΨΕ 1\nΤΕΛΟΣ_ΕΠΑΝΑΛΗΨΗΣ\nΤΕΛΟΣ_ΠΡΟΓΡΑΜΜΑΤΟΣ",
+            "condition must have logical type",
+            3,
+        ),
+        (
+            "ΠΡΟΓΡΑΜΜΑ ΛάθοςΜέχρι\nΑΡΧΗ\nΑΡΧΗ_ΕΠΑΝΑΛΗΨΗΣ\nΓΡΑΨΕ 1\nΜΕΧΡΙΣ_ΟΤΟΥ 1\nΤΕΛΟΣ_ΠΡΟΓΡΑΜΜΑΤΟΣ",
+            "condition must have logical type",
+            5,
+        ),
+        (
+            "ΠΡΟΓΡΑΜΜΑ ΜηδενικόΒήμα\nΜΕΤΑΒΛΗΤΕΣ\nΑΚΕΡΑΙΕΣ: i\nΑΡΧΗ\nΓΙΑ i ΑΠΟ 1 ΜΕΧΡΙ 2 ΜΕ_ΒΗΜΑ 0 ΕΠΑΝΑΛΑΒΕ\nΤΕΛΟΣ_ΕΠΑΝΑΛΗΨΗΣ\nΤΕΛΟΣ_ΠΡΟΓΡΑΜΜΑΤΟΣ",
+            "a counted-loop step cannot be zero",
+            5,
+        ),
+    ];
+
+    for (source, expected_message, expected_line) in cases {
+        let mut host = MemoryHost::default();
+        let error = run(source, &mut host).expect_err("invalid control flow should fail");
+        let RunError::Runtime(error) = error else {
+            panic!("expected a runtime diagnostic, got {error:?} for {source}");
+        };
+        assert_eq!(error.message, expected_message);
+        assert_eq!(error.span.line, expected_line);
+    }
+}

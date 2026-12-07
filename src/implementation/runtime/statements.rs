@@ -63,80 +63,22 @@ impl<'a> Machine<'a> {
                 branches,
                 otherwise,
                 ..
-            } => {
-                for (condition, body) in branches {
-                    let value = self.expression(condition, host)?;
-                    if self.logical(value, condition.span())? {
-                        return self.block(body, host);
-                    }
-                }
-                self.block(otherwise, host)
-            }
+            } => self.execute_if(branches, otherwise, host),
             Statement::Select {
                 value,
                 cases,
                 otherwise,
                 ..
-            } => {
-                let selected = self.expression(value, host)?;
-                for (alternatives, body) in cases {
-                    for alternative in alternatives {
-                        match alternative {
-                            CaseAlternative::Value(expression) => {
-                                let candidate = self.expression(expression, host)?;
-                                if compare(&selected, &candidate, expression.span())?
-                                    == std::cmp::Ordering::Equal
-                                {
-                                    return self.block(body, host);
-                                }
-                            }
-                            CaseAlternative::Range(start, end) => {
-                                let lower = self.expression(start, host)?;
-                                let upper = self.expression(end, host)?;
-                                let in_range = compare(&selected, &lower, start.span())?
-                                    != std::cmp::Ordering::Less
-                                    && compare(&selected, &upper, end.span())?
-                                        != std::cmp::Ordering::Greater
-                                    && compare(&lower, &upper, start.span())?
-                                        != std::cmp::Ordering::Greater;
-                                if in_range {
-                                    return self.block(body, host);
-                                }
-                            }
-                        }
-                    }
-                }
-                self.block(otherwise, host)
-            }
+            } => self.execute_select(value, cases, otherwise, host),
             Statement::Call {
                 name, arguments, ..
             } => self.call_procedure(name, arguments, span, host),
             Statement::While {
                 condition, body, ..
-            } => {
-                loop {
-                    let value = self.expression(condition, host)?;
-                    if !self.logical(value, condition.span())? {
-                        break;
-                    }
-                    self.tick(span)?;
-                    self.block(body, host)?;
-                }
-                Ok(())
-            }
+            } => self.execute_while(condition, body, span, host),
             Statement::RepeatUntil {
                 body, condition, ..
-            } => {
-                loop {
-                    self.tick(span)?;
-                    self.block(body, host)?;
-                    let value = self.expression(condition, host)?;
-                    if self.logical(value, condition.span())? {
-                        break;
-                    }
-                }
-                Ok(())
-            }
+            } => self.execute_repeat_until(body, condition, span, host),
             Statement::For {
                 variable,
                 start,
@@ -144,39 +86,139 @@ impl<'a> Machine<'a> {
                 step,
                 body,
                 ..
-            } => {
-                let start_value = self.expression(start, host)?;
-                let start = self.integer(start_value, start.span())?;
-                let end_value = self.expression(end, host)?;
-                let end = self.integer(end_value, end.span())?;
-                let step_value = self.expression(step, host)?;
-                let step = self.integer(step_value, step.span())?;
-                if step == 0 {
-                    return Err(Self::error(span, "a counted-loop step cannot be zero"));
-                }
-                let target = LValue {
-                    name: variable.clone(),
-                    indexes: Vec::new(),
-                    span,
-                };
-                if self.target_type(&target)? != Type::Integer {
-                    return Err(Self::error(
-                        span,
-                        "the ΓΙΑ control variable must be integer",
-                    ));
-                }
-                let mut current = start;
-                while (step > 0 && current <= end) || (step < 0 && current >= end) {
-                    self.tick(span)?;
-                    self.assign(&target, Value::Integer(current), host)?;
-                    self.block(body, host)?;
-                    current = current
-                        .checked_add(step)
-                        .ok_or_else(|| Self::error(span, "counted-loop variable overflowed"))?;
-                }
-                Ok(())
+            } => self.execute_for(variable, start, end, step, body, span, host),
+        }
+    }
+
+    fn execute_if(
+        &mut self,
+        branches: &[(Expression, Vec<Statement>)],
+        otherwise: &[Statement],
+        host: &mut impl Host,
+    ) -> Result<(), RunError> {
+        for (condition, body) in branches {
+            let value = self.expression(condition, host)?;
+            if self.logical(value, condition.span())? {
+                return self.block(body, host);
             }
         }
+        self.block(otherwise, host)
+    }
+
+    fn execute_select(
+        &mut self,
+        value: &Expression,
+        cases: &[(Vec<CaseAlternative>, Vec<Statement>)],
+        otherwise: &[Statement],
+        host: &mut impl Host,
+    ) -> Result<(), RunError> {
+        let selected = self.expression(value, host)?;
+        for (alternatives, body) in cases {
+            for alternative in alternatives {
+                match alternative {
+                    CaseAlternative::Value(expression) => {
+                        let candidate = self.expression(expression, host)?;
+                        if compare(&selected, &candidate, expression.span())?
+                            == std::cmp::Ordering::Equal
+                        {
+                            return self.block(body, host);
+                        }
+                    }
+                    CaseAlternative::Range(start, end) => {
+                        let lower = self.expression(start, host)?;
+                        let upper = self.expression(end, host)?;
+                        let in_range = compare(&selected, &lower, start.span())?
+                            != std::cmp::Ordering::Less
+                            && compare(&selected, &upper, end.span())?
+                                != std::cmp::Ordering::Greater
+                            && compare(&lower, &upper, start.span())?
+                                != std::cmp::Ordering::Greater;
+                        if in_range {
+                            return self.block(body, host);
+                        }
+                    }
+                }
+            }
+        }
+        self.block(otherwise, host)
+    }
+
+    fn execute_while(
+        &mut self,
+        condition: &Expression,
+        body: &[Statement],
+        span: Span,
+        host: &mut impl Host,
+    ) -> Result<(), RunError> {
+        loop {
+            let value = self.expression(condition, host)?;
+            if !self.logical(value, condition.span())? {
+                break;
+            }
+            self.tick(span)?;
+            self.block(body, host)?;
+        }
+        Ok(())
+    }
+
+    fn execute_repeat_until(
+        &mut self,
+        body: &[Statement],
+        condition: &Expression,
+        span: Span,
+        host: &mut impl Host,
+    ) -> Result<(), RunError> {
+        loop {
+            self.tick(span)?;
+            self.block(body, host)?;
+            let value = self.expression(condition, host)?;
+            if self.logical(value, condition.span())? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn execute_for(
+        &mut self,
+        variable: &str,
+        start: &Expression,
+        end: &Expression,
+        step: &Expression,
+        body: &[Statement],
+        span: Span,
+        host: &mut impl Host,
+    ) -> Result<(), RunError> {
+        let start_value = self.expression(start, host)?;
+        let start = self.integer(start_value, start.span())?;
+        let end_value = self.expression(end, host)?;
+        let end = self.integer(end_value, end.span())?;
+        let step_value = self.expression(step, host)?;
+        let step = self.integer(step_value, step.span())?;
+        if step == 0 {
+            return Err(Self::error(span, "a counted-loop step cannot be zero"));
+        }
+        let target = LValue {
+            name: variable.to_owned(),
+            indexes: Vec::new(),
+            span,
+        };
+        if self.target_type(&target)? != Type::Integer {
+            return Err(Self::error(
+                span,
+                "the ΓΙΑ control variable must be integer",
+            ));
+        }
+        let mut current = start;
+        while (step > 0 && current <= end) || (step < 0 && current >= end) {
+            self.tick(span)?;
+            self.assign(&target, Value::Integer(current), host)?;
+            self.block(body, host)?;
+            current = current
+                .checked_add(step)
+                .ok_or_else(|| Self::error(span, "counted-loop variable overflowed"))?;
+        }
+        Ok(())
     }
 
     fn target_type(&self, target: &LValue) -> Result<Type, RunError> {
