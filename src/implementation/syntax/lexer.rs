@@ -1,4 +1,4 @@
-fn canonical(value: &str) -> String {
+pub(super) fn canonical(value: &str) -> String {
     value.chars().flat_map(char::to_uppercase).collect()
 }
 

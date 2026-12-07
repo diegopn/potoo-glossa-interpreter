@@ -9,6 +9,9 @@ homepage = "https://diegopn.github.io/potoo-site/manual/glossa/"
 readme = "README.md"
 description = "An independent Rust interpreter library and CLI for the Greek Glossa pseudolanguage."
 
+[profile.release]
+strip = "symbols"
+
 [lib]
 name = "potoo_glossa_interpreter"
 path = "src/lib.rs"
