@@ -138,10 +138,10 @@ On macOS, add the `export PATH="$HOME/.local/bin:$PATH"` line to `~/.zprofile` t
 
 ## Install from source
 
-With Rust 1.93 or later and network access, Cargo can install the command from the v0.1.0 source:
+With Rust 1.93 or later and network access, Cargo can install the command from the v0.2.0 source:
 
 ```sh
-cargo install --git https://github.com/diegopn/potoo-glossa-interpreter.git --tag v0.1.0 --locked --bin potoo-glossa
+cargo install --git https://github.com/diegopn/potoo-glossa-interpreter.git --tag v0.2.0 --locked --bin potoo-glossa
 ```
 
 ## Use as a Rust library
@@ -150,7 +150,7 @@ Add the crate as a dependency:
 
 ```toml
 [dependencies]
-potoo-glossa-interpreter = { git = "https://github.com/diegopn/potoo-glossa-interpreter.git", tag = "v0.1.0" }
+potoo-glossa-interpreter = { git = "https://github.com/diegopn/potoo-glossa-interpreter.git", tag = "v0.2.0" }
 ```
 
 Use `run` with the provided console host, or implement `Host` to connect input and output to your application:
