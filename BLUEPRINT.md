@@ -34,6 +34,7 @@ The paths below are the current Rust source inventory. Responsibility is grouped
 - `src/implementation/mod.rs`
 - `src/implementation/model.rs`
 - `src/implementation/runtime/calls.rs`
+- `src/implementation/runtime/debugging.rs`
 - `src/implementation/runtime/expressions.rs`
 - `src/implementation/runtime/input.rs`
 - `src/implementation/runtime/mod.rs`
@@ -51,6 +52,12 @@ The paths below are the current Rust source inventory. Responsibility is grouped
 
 The library surface and its host traits are defined in `src/lib.rs` and the modules it re-exports. Prefer the existing parse/check/execute entry points and host abstractions when embedding the interpreter. Host implementations may provide input, output, files, graphics, time, randomness, modules or other services only where the current API exposes them. Avoid global process state and keep host effects observable and testable.
 
+`execute_debug` uses the same machine as `execute`. Its optional debugger
+receives source spans and scoped values before statements and repeated loop
+headers. Cancellation is checked at statement and loop boundaries. Suspended
+callers are captured only during debugging. Host I/O remains independently
+responsible for interrupting blocking operations.
+
 ## Diagnostics and failure behavior
 
 - Syntax and analysis errors should identify the relevant source span or location where the current model supports it.
@@ -63,6 +70,7 @@ The library surface and its host traits are defined in `src/lib.rs` and the modu
 The integration-test files currently present are:
 
 - `tests/allocation_regression.rs`
+- `tests/debugging.rs`
 - `tests/reference.rs`
 
 Use unit tests for local helpers and integration tests for language-visible behavior. CLI tests should cover argument handling, input/output and exit codes. Conformance tests should capture documented language semantics; performance tests should measure behavior without fragile wall-clock assertions. Before merging a structural change, run `cargo fmt --all -- --check` and `cargo test --locked --offline` from this crate root.

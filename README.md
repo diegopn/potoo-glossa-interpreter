@@ -29,7 +29,7 @@ Practice Greek school algorithms from the official ΓΛΩΣΣΑ textbook with a 
 - Provide ΓΡΑΨΕ and ΔΙΑΒΑΣΕ through the host; execution has no filesystem or network access.
 
 
-ΓΛΩΣΣΑ is the curricular pseudolanguage described in the official Greek Informatics textbook. This interpreter implements the programming language material in chapters 7–10 and remains independent of desktop interfaces. Compatibility with Potoo IDE has not been implemented or verified.
+ΓΛΩΣΣΑ is the curricular pseudolanguage described in the official Greek Informatics textbook. This interpreter implements the programming language material in chapters 7–10 and remains independent of desktop interfaces. Editor integration requires separate verification.
 
 ## Language reference
 
@@ -48,6 +48,22 @@ The textbook says selection cases may use ranges but does not establish one spel
 ## Library API
 
 The crate exposes `parse`, `execute`, and `run`. A host supplies input and output, so an embedding application can connect the language to its own interface. Execution is isolated from filesystem, network, and process operations.
+
+### Cooperative debugging
+
+Call `execute_debug(&program, &mut host, &mut debugger)` with an implementation
+of `Debugger`. The first executable statement is reported before it runs.
+`DebugAction::Step` reports the next statement, including repeated loop
+headers. `Continue` runs until `is_breakpoint` selects a line, and `Stop`
+returns a source-located runtime error with the message `execution stopped`.
+`should_stop` is polled at statement and loop boundaries. Blocking host input
+and output require cancellation support in the host itself.
+
+Events contain the source span, call depth, current frame name, and variables.
+Arrays carry their dimensions and up to 64 row-major values. Uninitialized cells
+have no value. Suspended callers are included in `callers` from outermost to
+innermost. Normal execution does not collect debug snapshots. A host can wait
+for a user action inside `before_statement` on a worker thread.
 
 ## Command-line runner
 

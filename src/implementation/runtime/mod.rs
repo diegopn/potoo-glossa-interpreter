@@ -5,6 +5,52 @@ pub trait Host {
     fn write_values(&mut self, values: &[Value]) -> io::Result<()>;
 }
 
+/// Action selected before a statement executes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DebugAction {
+    Continue,
+    Step,
+    Stop,
+}
+
+/// A variable in the current scope. Array values are in row-major order.
+/// At most 64 array cells are included in a snapshot.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DebugVariable {
+    pub name: String,
+    pub dimensions: Vec<usize>,
+    pub values: Vec<Option<Value>>,
+}
+
+/// State immediately before an executable statement or repeated loop header.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DebugEvent {
+    pub span: Span,
+    pub depth: usize,
+    pub frame_name: String,
+    pub variables: Vec<DebugVariable>,
+    /// Suspended callers, from the main program to the immediate caller.
+    pub callers: Vec<DebugFrame>,
+}
+
+/// A suspended caller's scope at the time of the call.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DebugFrame {
+    pub name: String,
+    pub variables: Arc<[DebugVariable]>,
+}
+
+/// Cooperative debugger. Blocking host I/O must be made cancellable by the host.
+pub trait Debugger {
+    fn before_statement(&mut self, event: &DebugEvent) -> DebugAction;
+    fn should_stop(&mut self) -> bool {
+        false
+    }
+    fn is_breakpoint(&mut self, _line: usize) -> bool {
+        false
+    }
+}
+
 #[derive(Debug)]
 pub struct RuntimeError {
     pub span: Span,
@@ -57,6 +103,17 @@ pub fn run(source: &str, host: &mut impl Host) -> Result<(), RunError> {
 
 pub fn execute(program: &Program, host: &mut impl Host) -> Result<(), RunError> {
     Machine::new(program)?.block(&program.statements, host)
+}
+
+/// Executes using the same runtime as `execute`, with cooperative debugging.
+pub fn execute_debug(
+    program: &Program,
+    host: &mut impl Host,
+    debugger: &mut dyn Debugger,
+) -> Result<(), RunError> {
+    let mut machine = Machine::new(program)?;
+    machine.debugger = Some(debugger);
+    machine.block(&program.statements, host)
 }
 
 #[derive(Clone)]
@@ -156,11 +213,16 @@ struct Machine<'a> {
     steps: usize,
     call_depth: usize,
     allocated_cells: usize,
+    debugger: Option<&'a mut dyn Debugger>,
+    debug_step: bool,
+    debug_frame_name: String,
+    debug_callers: Vec<DebugFrame>,
 }
 
 use super::*;
 
 mod calls;
+mod debugging;
 mod expressions;
 mod input;
 mod statements;
@@ -209,6 +271,10 @@ impl<'a> Machine<'a> {
             steps: 0,
             call_depth: 0,
             allocated_cells: count,
+            debugger: None,
+            debug_step: true,
+            debug_frame_name: "main".into(),
+            debug_callers: Vec::new(),
         })
     }
 
@@ -230,6 +296,7 @@ impl<'a> Machine<'a> {
     }
 
     fn tick(&mut self, span: Span) -> Result<(), RunError> {
+        self.debug_poll(span)?;
         self.steps += 1;
         if self.steps > 1_000_000 {
             return Err(Self::error(

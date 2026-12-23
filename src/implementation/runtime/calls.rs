@@ -200,6 +200,13 @@ impl<'a> Machine<'a> {
             active_constants.insert(constant.name.clone(), constant.value.clone());
         }
 
+        if self.debugger.is_some() {
+            let caller = DebugFrame {
+                name: std::mem::replace(&mut self.debug_frame_name, routine.name.clone()),
+                variables: self.debug_variables().into(),
+            };
+            self.debug_callers.push(caller);
+        }
         let previous_cells = std::mem::replace(&mut self.cells, frame);
         let previous_constants = std::mem::replace(&mut self.constants, active_constants);
         self.allocated_cells += frame_cells;
@@ -253,6 +260,7 @@ impl<'a> Machine<'a> {
 
         self.cells = previous_cells;
         self.constants = previous_constants;
+        self.restore_debug_caller();
         self.allocated_cells -= frame_cells;
         self.call_depth -= 1;
         execution?;
@@ -278,8 +286,15 @@ impl<'a> Machine<'a> {
     ) -> Result<Option<Value>, RunError> {
         self.cells = cells;
         self.constants = constants;
+        self.restore_debug_caller();
         self.allocated_cells -= frame_cells;
         self.call_depth -= 1;
         result
+    }
+
+    fn restore_debug_caller(&mut self) {
+        if let Some(caller) = self.debug_callers.pop() {
+            self.debug_frame_name = caller.name;
+        }
     }
 }

@@ -26,6 +26,7 @@ impl<'a> Machine<'a> {
             | Statement::RepeatUntil { span, .. }
             | Statement::For { span, .. } => *span,
         };
+        self.debug_before(span)?;
         self.tick(span)?;
 
         match statement {
@@ -150,7 +151,12 @@ impl<'a> Machine<'a> {
         span: Span,
         host: &mut impl Host,
     ) -> Result<(), RunError> {
+        let mut first = true;
         loop {
+            if !first {
+                self.debug_before(span)?;
+            }
+            first = false;
             let value = self.expression(condition, host)?;
             if !self.logical(value, condition.span())? {
                 break;
@@ -168,7 +174,12 @@ impl<'a> Machine<'a> {
         span: Span,
         host: &mut impl Host,
     ) -> Result<(), RunError> {
+        let mut first = true;
         loop {
+            if !first {
+                self.debug_before(span)?;
+            }
+            first = false;
             self.tick(span)?;
             self.block(body, host)?;
             let value = self.expression(condition, host)?;
@@ -210,7 +221,12 @@ impl<'a> Machine<'a> {
             ));
         }
         let mut current = start;
+        let mut first = true;
         while (step > 0 && current <= end) || (step < 0 && current >= end) {
+            if !first {
+                self.debug_before(span)?;
+            }
+            first = false;
             self.tick(span)?;
             self.assign(&target, Value::Integer(current), host)?;
             self.block(body, host)?;
