@@ -1,6 +1,11 @@
 use std::io::Write as _;
 
 pub trait Host {
+    /// Poll for cancellation in normal and debug execution.
+    /// Blocking host operations must support cancellation independently.
+    fn should_stop(&mut self) -> bool {
+        false
+    }
     fn read_values(&mut self, count: usize) -> io::Result<Vec<String>>;
     fn write_values(&mut self, values: &[Value]) -> io::Result<()>;
 }
@@ -295,8 +300,8 @@ impl<'a> Machine<'a> {
             .or_else(|| self.global_constants.get(name))
     }
 
-    fn tick(&mut self, span: Span) -> Result<(), RunError> {
-        self.debug_poll(span)?;
+    fn tick(&mut self, span: Span, host: &mut impl Host) -> Result<(), RunError> {
+        self.debug_poll(span, host)?;
         self.steps += 1;
         if self.steps > 1_000_000 {
             return Err(Self::error(

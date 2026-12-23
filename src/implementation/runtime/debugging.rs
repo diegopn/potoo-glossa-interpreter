@@ -22,19 +22,24 @@ impl Machine<'_> {
         variables
     }
 
-    pub(super) fn debug_poll(&mut self, span: Span) -> Result<(), RunError> {
-        if self
-            .debugger
-            .as_deref_mut()
-            .is_some_and(|debugger| debugger.should_stop())
+    pub(super) fn debug_poll(&mut self, span: Span, host: &mut impl Host) -> Result<(), RunError> {
+        if host.should_stop()
+            || self
+                .debugger
+                .as_deref_mut()
+                .is_some_and(|debugger| debugger.should_stop())
         {
             return Err(Self::error(span, "execution stopped"));
         }
         Ok(())
     }
 
-    pub(super) fn debug_before(&mut self, span: Span) -> Result<(), RunError> {
-        self.debug_poll(span)?;
+    pub(super) fn debug_before(
+        &mut self,
+        span: Span,
+        host: &mut impl Host,
+    ) -> Result<(), RunError> {
+        self.debug_poll(span, host)?;
         let Some(debugger) = self.debugger.as_deref_mut() else {
             return Ok(());
         };
@@ -59,6 +64,6 @@ impl Machine<'_> {
             DebugAction::Step => self.debug_step = true,
             DebugAction::Stop => return Err(Self::error(span, "execution stopped")),
         }
-        self.debug_poll(span)
+        self.debug_poll(span, host)
     }
 }

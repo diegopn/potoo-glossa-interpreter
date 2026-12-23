@@ -26,8 +26,8 @@ impl<'a> Machine<'a> {
             | Statement::RepeatUntil { span, .. }
             | Statement::For { span, .. } => *span,
         };
-        self.debug_before(span)?;
-        self.tick(span)?;
+        self.debug_before(span, host)?;
+        self.tick(span, host)?;
 
         match statement {
             Statement::Assign { target, value, .. } => {
@@ -154,14 +154,14 @@ impl<'a> Machine<'a> {
         let mut first = true;
         loop {
             if !first {
-                self.debug_before(span)?;
+                self.debug_before(span, host)?;
             }
             first = false;
             let value = self.expression(condition, host)?;
             if !self.logical(value, condition.span())? {
                 break;
             }
-            self.tick(span)?;
+            self.tick(span, host)?;
             self.block(body, host)?;
         }
         Ok(())
@@ -177,10 +177,10 @@ impl<'a> Machine<'a> {
         let mut first = true;
         loop {
             if !first {
-                self.debug_before(span)?;
+                self.debug_before(span, host)?;
             }
             first = false;
-            self.tick(span)?;
+            self.tick(span, host)?;
             self.block(body, host)?;
             let value = self.expression(condition, host)?;
             if self.logical(value, condition.span())? {
@@ -224,10 +224,10 @@ impl<'a> Machine<'a> {
         let mut first = true;
         while (step > 0 && current <= end) || (step < 0 && current >= end) {
             if !first {
-                self.debug_before(span)?;
+                self.debug_before(span, host)?;
             }
             first = false;
-            self.tick(span)?;
+            self.tick(span, host)?;
             self.assign(&target, Value::Integer(current), host)?;
             self.block(body, host)?;
             current = current

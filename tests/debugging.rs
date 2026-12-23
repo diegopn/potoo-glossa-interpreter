@@ -237,3 +237,24 @@ fn large_array_snapshots_are_bounded() {
     assert_eq!(data.dimensions, [100]);
     assert_eq!(data.values.len(), 64);
 }
+
+#[test]
+fn host_cancellation_stops_normal_execution() {
+    struct StopHost;
+    impl Host for StopHost {
+        fn read_values(&mut self, _: usize) -> io::Result<Vec<String>> {
+            unreachable!()
+        }
+        fn write_values(&mut self, _: &[Value]) -> io::Result<()> {
+            panic!("output executed")
+        }
+        fn should_stop(&mut self) -> bool {
+            true
+        }
+    }
+    let program = parse("ΠΡΟΓΡΑΜΜΑ P\nΑΡΧΗ\nΓΡΑΨΕ 1\nΤΕΛΟΣ_ΠΡΟΓΡΑΜΜΑΤΟΣ").unwrap();
+    let RunError::Runtime(error) = execute(&program, &mut StopHost).unwrap_err() else {
+        panic!("expected runtime error")
+    };
+    assert_eq!(error.message, "execution stopped");
+}
