@@ -53,6 +53,11 @@ fn is_reserved_identifier(name: &str) -> bool {
         )
 }
 
+fn is_identifier_letter(character: char) -> bool {
+    character.is_alphabetic()
+        && matches!(character as u32, 0x41..=0x5a | 0x61..=0x7a | 0x00c0..=0x024f | 0x0370..=0x03ff | 0x1e00..=0x1fff)
+}
+
 fn is_combining_mark(character: char) -> bool {
     matches!(character as u32, 0x0300..=0x036f)
 }
@@ -151,11 +156,11 @@ fn lex(source: &str) -> Result<Vec<Token>, Vec<Diagnostic>> {
             continue;
         }
 
-        if character.is_alphabetic() {
+        if is_identifier_letter(character) {
             let mut end = start + character.len_utf8();
             column += 1;
             while characters.peek().is_some_and(|(_, next)| {
-                next.is_alphanumeric() || *next == '_' || is_combining_mark(*next)
+                is_identifier_letter(*next) || next.is_ascii_digit() || *next == '_' || is_combining_mark(*next)
             }) {
                 let (next_start, next) = characters.next().expect("peeked character exists");
                 end = next_start + next.len_utf8();

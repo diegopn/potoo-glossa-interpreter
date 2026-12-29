@@ -11,7 +11,7 @@ impl Machine<'_> {
                 values: cell.values.iter().take(64).cloned().collect(),
             })
             .collect::<Vec<_>>();
-        for (name, value) in self.global_constants.iter().chain(&self.constants) {
+        for (name, value) in self.constants.iter() {
             variables.push(DebugVariable {
                 name: name.clone(),
                 dimensions: Vec::new(),

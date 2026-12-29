@@ -183,7 +183,7 @@ total <- 0
         host.output,
         vec![vec![
             Value::Integer(35),
-            Value::Integer(5),
+            Value::Integer(7),
             Value::Integer(4),
         ]]
     );
@@ -368,7 +368,7 @@ choice <- 8
     assert_eq!(
         host.output,
         vec![
-            vec![Value::Integer(9), Value::Integer(1), Value::Integer(10)],
+            vec![Value::Integer(9), Value::Integer(-1), Value::Integer(10)],
             vec![Value::Integer(20)],
             vec![Value::Integer(-1)],
         ]
@@ -476,4 +476,19 @@ fn control_flow_errors_keep_their_message_and_source_line() {
         assert_eq!(error.message, expected_message);
         assert_eq!(error.span.line, expected_line);
     }
+}
+
+#[test]
+fn integer_part_preserves_large_integer_values() {
+    let host = execute(
+        "ΠΡΟΓΡΑΜΜΑ Δοκιμή\nΑΡΧΗ\nΓΡΑΨΕ Α_Μ(9007199254740993), Α_Μ(9223372036854775807)\nΤΕΛΟΣ_ΠΡΟΓΡΑΜΜΑΤΟΣ",
+        [],
+    );
+    assert_eq!(
+        host.output,
+        vec![vec![
+            Value::Integer(9007199254740993),
+            Value::Integer(i64::MAX)
+        ]]
+    );
 }

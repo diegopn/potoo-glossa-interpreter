@@ -84,7 +84,10 @@ impl Parser {
                 Ok((name, token.span))
             }
         } else {
-            self.diagnostic("expected an identifier")
+            Err(vec![Diagnostic {
+                span: token.span,
+                message: "expected an identifier".to_owned(),
+            }])
         }
     }
 

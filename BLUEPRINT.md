@@ -4,7 +4,7 @@
 
 Provides a Glossa parser and runtime with explicit input, call, expression and statement handlers behind a console host. This document describes the current local implementation and the boundaries future changes should preserve. The interpreter remains an independent Rust crate; IDE adapters and cross-interpreter orchestration belong outside this repository.
 
-- Package: `potoo-glossa-interpreter` `0.2.0`
+- Package: `potoo-glossa-interpreter` `0.3.0`
 - License: `GPL-3.0-or-later`
 - Repository: https://github.com/diegopn/potoo-glossa-interpreter
 - Executable target(s):

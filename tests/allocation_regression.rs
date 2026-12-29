@@ -63,7 +63,7 @@ fn routine_calls_do_not_clone_all_global_constants() {
         .collect::<Vec<_>>()
         .join("\n");
     let source = format!(
-        "ΠΡΟΓΡΑΜΜΑ AllocationProbe\nΣΤΑΘΕΡΕΣ\n{constants}\nΜΕΤΑΒΛΗΤΕΣ\nΑΚΕΡΑΙΕΣ: i\nΑΡΧΗ\ni <- 0\nΟΣΟ i < 40 ΕΠΑΝΑΛΑΒΕ\n  ΚΑΛΕΣΕ Empty\n  i <- i + 1\nΤΕΛΟΣ_ΕΠΑΝΑΛΗΨΗΣ\nΤΕΛΟΣ_ΠΡΟΓΡΑΜΜΑΤΟΣ\n\nΔΙΑΔΙΚΑΣΙΑ Empty\nΣΤΑΘΕΡΕΣ\nLocalValue = 1\nΜΕΤΑΒΛΗΤΕΣ\nΑΚΕΡΑΙΕΣ: result\nΑΡΧΗ\nresult <- Global0 + LocalValue\nΤΕΛΟΣ_ΔΙΑΔΙΚΑΣΙΑΣ\n"
+        "ΠΡΟΓΡΑΜΜΑ AllocationProbe\nΣΤΑΘΕΡΕΣ\n{constants}\nΜΕΤΑΒΛΗΤΕΣ\nΑΚΕΡΑΙΕΣ: i\nΑΡΧΗ\ni <- 0\nΟΣΟ i < 40 ΕΠΑΝΑΛΑΒΕ\n  ΚΑΛΕΣΕ Empty\n  i <- i + Global0 + 1\nΤΕΛΟΣ_ΕΠΑΝΑΛΗΨΗΣ\nΤΕΛΟΣ_ΠΡΟΓΡΑΜΜΑΤΟΣ\n\nΔΙΑΔΙΚΑΣΙΑ Empty\nΣΤΑΘΕΡΕΣ\nLocalValue = 1\nΜΕΤΑΒΛΗΤΕΣ\nΑΚΕΡΑΙΕΣ: result\nΑΡΧΗ\nresult <- LocalValue\nΤΕΛΟΣ_ΔΙΑΔΙΚΑΣΙΑΣ\n"
     );
     let program = parse(&source).expect("allocation probe should parse");
     let mut host = NoopHost;

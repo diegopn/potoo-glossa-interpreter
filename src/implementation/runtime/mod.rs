@@ -148,7 +148,7 @@ struct Cell {
 }
 
 impl Cell {
-    fn new(declaration: &Declaration) -> Result<Self, RuntimeError> {
+    fn count(declaration: &Declaration) -> Result<usize, RuntimeError> {
         let count = declaration
             .dimensions
             .iter()
@@ -163,10 +163,20 @@ impl Cell {
                 message: "array exceeds the interpreter's one-million-cell limit".to_owned(),
             });
         }
+        Ok(count)
+    }
+
+    fn new(declaration: &Declaration, count: usize) -> Result<Self, RuntimeError> {
+        let mut values = Vec::new();
+        values.try_reserve_exact(count).map_err(|_| RuntimeError {
+            span: declaration.span,
+            message: "cannot allocate variable cells".to_owned(),
+        })?;
+        values.resize(count, None);
         Ok(Self {
             ty: declaration.ty,
             dimensions: declaration.dimensions.clone(),
-            values: vec![None; count],
+            values,
         })
     }
 
@@ -213,11 +223,11 @@ impl Cell {
 struct Machine<'a> {
     cells: HashMap<String, Cell>,
     constants: HashMap<String, Value>,
-    global_constants: HashMap<String, Value>,
     routines: &'a HashMap<String, Arc<Routine>>,
     steps: usize,
     call_depth: usize,
     allocated_cells: usize,
+    active_counters: Vec<String>,
     debugger: Option<&'a mut dyn Debugger>,
     debug_step: bool,
     debug_frame_name: String,
@@ -230,6 +240,7 @@ mod calls;
 mod debugging;
 mod expressions;
 mod input;
+mod semantic;
 mod statements;
 mod value_ops;
 
@@ -237,6 +248,7 @@ pub(super) use value_ops::is_builtin;
 
 impl<'a> Machine<'a> {
     fn new(program: &'a Program) -> Result<Self, RunError> {
+        semantic::check(program).map_err(RunError::Runtime)?;
         let mut cells = HashMap::with_capacity(program.declarations.len());
         let mut count = 0usize;
         let mut constants = HashMap::with_capacity(program.constants.len());
@@ -258,24 +270,25 @@ impl<'a> Machine<'a> {
                     message: format!("duplicate or conflicting declaration {}", declaration.name),
                 }));
             }
-            let cell = Cell::new(declaration).map_err(RunError::Runtime)?;
-            count = count.saturating_add(cell.values.len());
+            let size = Cell::count(declaration).map_err(RunError::Runtime)?;
+            count = count.saturating_add(size);
             if count > 1_000_000 {
                 return Err(RunError::Runtime(RuntimeError {
                     span: declaration.span,
                     message: "program exceeds the interpreter's one-million-cell limit".to_owned(),
                 }));
             }
+            let cell = Cell::new(declaration, size).map_err(RunError::Runtime)?;
             cells.insert(declaration.name.clone(), cell);
         }
         Ok(Self {
             cells,
-            constants: HashMap::new(),
-            global_constants: constants,
+            constants,
             routines: &program.routines,
             steps: 0,
             call_depth: 0,
             allocated_cells: count,
+            active_counters: Vec::new(),
             debugger: None,
             debug_step: true,
             debug_frame_name: "main".into(),
@@ -295,9 +308,7 @@ impl<'a> Machine<'a> {
     }
 
     fn constant(&self, name: &str) -> Option<&Value> {
-        self.constants
-            .get(name)
-            .or_else(|| self.global_constants.get(name))
+        self.constants.get(name)
     }
 
     fn tick(&mut self, span: Span, host: &mut impl Host) -> Result<(), RunError> {
@@ -318,11 +329,16 @@ pub struct ConsoleHost;
 impl Host for ConsoleHost {
     fn read_values(&mut self, count: usize) -> io::Result<Vec<String>> {
         let mut line = String::new();
-        io::stdin().read_line(&mut line)?;
+        if io::stdin().read_line(&mut line)? == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "standard input is closed",
+            ));
+        }
         let values = if count == 1 {
             vec![line.trim_end_matches(['\r', '\n']).to_owned()]
         } else {
-            line.split_whitespace().map(str::to_owned).collect()
+            input::console_fields(&line)?
         };
         Ok(values)
     }

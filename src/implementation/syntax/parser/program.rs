@@ -4,7 +4,7 @@ impl Parser {
     pub(super) fn program(&mut self) -> Result<Program, Vec<Diagnostic>> {
         self.skip_newlines();
         self.take_word("ΠΡΟΓΡΑΜΜΑ")?;
-        self.take_identifier()?;
+        let (program_name, _) = self.take_identifier()?;
         self.end_line()?;
         self.skip_newlines();
         let constants = self.constants_section()?;
@@ -14,6 +14,15 @@ impl Parser {
         self.end_line()?;
         let statements = self.block(&["ΤΕΛΟΣ_ΠΡΟΓΡΑΜΜΑΤΟΣ"])?;
         self.take_word("ΤΕΛΟΣ_ΠΡΟΓΡΑΜΜΑΤΟΣ")?;
+        if matches!(self.current().kind, TokenKind::Word(_)) {
+            let (end_name, span) = self.take_identifier()?;
+            if end_name != program_name {
+                return Err(vec![Diagnostic {
+                    span,
+                    message: format!("program ends with {end_name}, expected {program_name}"),
+                }]);
+            }
+        }
         self.end_line()?;
 
         let mut routines = HashMap::new();
@@ -82,6 +91,12 @@ impl Parser {
         let token = self.advance();
         match token.kind {
             TokenKind::Number(number) => {
+                if negative
+                    && number == "9223372036854775808"
+                    && !(self.comma_decimal && self.symbol_is(","))
+                {
+                    return Ok(Value::Integer(i64::MIN));
+                }
                 let value = self.numeric_literal(number, token.span)?;
                 if negative {
                     match value {

@@ -2,8 +2,8 @@ use super::*;
 
 impl Parser {
     pub(super) fn block(&mut self, stops: &[&str]) -> Result<Vec<Statement>, Vec<Diagnostic>> {
-        if self.block_depth >= 256 {
-            return self.diagnostic("block nesting exceeds the 256-level parser limit");
+        if self.block_depth >= 16 {
+            return self.diagnostic("block nesting exceeds the 16-level parser limit");
         }
         self.block_depth += 1;
         let result = self.block_inner(stops);
@@ -162,6 +162,16 @@ impl Parser {
     }
 
     fn select_alternative(&mut self) -> Result<CaseAlternative, Vec<Diagnostic>> {
+        if let TokenKind::Symbol(operator) = &self.current().kind
+            && ["=", "<>", "<", "<=", ">", ">="].contains(&operator.as_str())
+        {
+            let operator = operator.clone();
+            self.advance();
+            return Ok(CaseAlternative::Compare(
+                operator,
+                self.expression_without_decimal_comma(0)?,
+            ));
+        }
         if self.word_is("ΑΠΟ") {
             self.advance();
             let start = self.expression_without_decimal_comma(0)?;
@@ -206,7 +216,9 @@ impl Parser {
         } else {
             Expression::Literal(Value::Integer(1), span)
         };
-        self.take_word("ΕΠΑΝΑΛΑΒΕ")?;
+        if self.word_is("ΕΠΑΝΑΛΑΒΕ") {
+            self.advance();
+        }
         self.end_line()?;
         let body = self.block(&["ΤΕΛΟΣ_ΕΠΑΝΑΛΗΨΗΣ"])?;
         self.take_word("ΤΕΛΟΣ_ΕΠΑΝΑΛΗΨΗΣ")?;

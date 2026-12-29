@@ -58,6 +58,11 @@ pub(super) fn builtin(name: &str, arguments: &[Value], span: Span) -> Result<Val
             format!("built-in function {name} expects one argument"),
         ));
     }
+    if name == "Α_Μ"
+        && let Value::Integer(integer) = arguments[0]
+    {
+        return Ok(Value::Integer(integer));
+    }
     let value = number(arguments[0].clone(), span)?;
     let result = match name {
         "ΗΜ" => value.sin(),
@@ -90,6 +95,24 @@ pub(super) fn builtin(name: &str, arguments: &[Value], span: Span) -> Result<Val
     numeric_result(result, span)
 }
 
+fn compare_integer_real(integer: i64, real: f64) -> Option<std::cmp::Ordering> {
+    use std::cmp::Ordering;
+    if !real.is_finite() {
+        return (integer as f64).partial_cmp(&real);
+    }
+    let ordering = (integer as i128).cmp(&(real as i128));
+    if ordering != Ordering::Equal {
+        return Some(ordering);
+    }
+    Some(if real.fract() > 0.0 {
+        Ordering::Less
+    } else if real.fract() < 0.0 {
+        Ordering::Greater
+    } else {
+        Ordering::Equal
+    })
+}
+
 pub(super) fn compare(
     left: &Value,
     right: &Value,
@@ -100,11 +123,10 @@ pub(super) fn compare(
         (Value::Real(left), Value::Real(right)) => left
             .partial_cmp(right)
             .ok_or_else(|| Machine::error(span, "cannot compare a non-finite real number")),
-        (Value::Integer(left), Value::Real(right)) => (*left as f64)
-            .partial_cmp(right)
+        (Value::Integer(left), Value::Real(right)) => compare_integer_real(*left, *right)
             .ok_or_else(|| Machine::error(span, "cannot compare a non-finite real number")),
-        (Value::Real(left), Value::Integer(right)) => left
-            .partial_cmp(&(*right as f64))
+        (Value::Real(left), Value::Integer(right)) => compare_integer_real(*right, *left)
+            .map(|ordering| ordering.reverse())
             .ok_or_else(|| Machine::error(span, "cannot compare a non-finite real number")),
         (Value::Character(left), Value::Character(right)) => Ok(left.chars().cmp(right.chars())),
         (Value::Logical(left), Value::Logical(right)) => Ok(left.cmp(right)),

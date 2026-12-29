@@ -37,17 +37,17 @@ The implementation covers the textbook program structure: `ΠΡΟΓΡΑΜΜΑ`, 
 
 Expressions include arithmetic, integer `DIV` and `MOD`, exponentiation, comparisons, logical `ΟΧΙ`, `ΚΑΙ`, and `Ή`, parentheses, and the textbook functions `ΗΜ`, `ΣΥΝ`, `ΕΦ`, `Τ_Ρ`, `ΛΟΓ`, `Ε`, `Α_Μ`, and `Α_Τ`. `ΛΟΓ` is the natural logarithm. `ΓΡΑΨΕ` and `ΔΙΑΒΑΣΕ` use the public host interface.
 
-Control flow includes `ΑΝ`, `ΑΛΛΙΩΣ_ΑΝ`, `ΑΛΛΙΩΣ`, and `ΤΕΛΟΣ_ΑΝ`; `ΕΠΙΛΕΞΕ` with discrete cases, inclusive ranges, and an optional default case; `ΟΣΟ ... ΕΠΑΝΑΛΑΒΕ`; `ΑΡΧΗ_ΕΠΑΝΑΛΗΨΗΣ ... ΜΕΧΡΙΣ_ΟΤΟΥ`; and inclusive `ΓΙΑ ... ΑΠΟ ... ΜΕΧΡΙ ... ΜΕ_ΒΗΜΑ` loops.
+Control flow includes `ΑΝ`, `ΑΛΛΙΩΣ_ΑΝ`, `ΑΛΛΙΩΣ`, and `ΤΕΛΟΣ_ΑΝ`; `ΕΠΙΛΕΞΕ` with discrete cases, inclusive ranges, and an optional default case; `ΟΣΟ ... ΕΠΑΝΑΛΑΒΕ`; `ΑΡΧΗ_ΕΠΑΝΑΛΗΨΗΣ ... ΜΕΧΡΙΣ_ΟΤΟΥ`; and inclusive integer and real `ΓΙΑ ... ΑΠΟ ... ΜΕΧΡΙ ... ΜΕ_ΒΗΜΑ` loops. The historical `ΕΠΑΝΑΛΑΒΕ` suffix is accepted for compatibility.
 
 Identifiers may use Greek or Latin letters, digits, and underscores. Keywords and identifiers are case-insensitive. A line beginning with `!` is a comment. A continuation line begins with `&` and continues the preceding source line.
 
-Procedures and typed functions support scalar and whole-array parameters, local constants and variables, recursion, and function results assigned to the function's name. Procedure variable arguments are copied into the call and copied back after a successful call. Function arguments are input-only. Subprogram scope is local; main-program variables are not visible in subprograms, while main-program constants are available throughout.
+Procedures and typed functions support scalar and whole-array parameters, local constants and variables, recursion, and function results assigned to the function's name. Procedure variable arguments are copied into the call and copied back after a successful call. Function arguments are input-only. Subprogram scope is local; main-program variables are not visible in subprograms, and constants are local to each program or subprogram.
 
 The textbook says selection cases may use ranges but does not establish one spelling. This implementation accepts `ΠΕΡΙΠΤΩΣΗ ΑΠΟ start ΜΕΧΡΙ end` and `start..end` as inclusive range forms. Decimal points and unambiguous decimal commas are accepted in real literals. The textbook lists trigonometric functions without an angle unit; radians are an implementation convention.
 
 ## Library API
 
-The crate exposes `parse`, `execute`, and `run`. A host supplies input and output, so an embedding application can connect the language to its own interface. Execution is isolated from filesystem, network, and process operations.
+The crate exposes `parse`, `execute`, and `run`. A host supplies input and output, so an embedding application can connect the language to its own interface. Execution checks names, types, and signatures throughout the program before any host interaction, including in unused routines and branches. Value-dependent errors remain runtime errors. Execution is isolated from filesystem, network, and process operations.
 
 ### Cooperative debugging
 
@@ -71,11 +71,11 @@ Pass one UTF-8 source file to `potoo-glossa`:
 
     potoo-glossa program.glossa
 
-The console host reads one line for each `ΔΙΑΒΑΣΕ` instruction. For multiple input targets, it splits the line on whitespace. Each `ΓΡΑΨΕ` instruction prints values separated by spaces and ends with a newline. Other hosts can define their own input and output behavior.
+The console host reads one line for each `ΔΙΑΒΑΣΕ` instruction. For multiple input targets, it splits the line on whitespace and accepts double-quoted fields containing spaces. Double a quote inside a quoted field to include it, for example `"New York" Paris`. Each `ΓΡΑΨΕ` instruction prints values separated by spaces and ends with a newline. Other hosts can define their own input and output behavior.
 
 ## Limits and conventions
 
-The parser caps nested blocks and expressions at 256 levels. Execution caps active subprogram calls at 256 and total statements, loop steps, and live scalar or array cells at one million. Counted-loop bounds and step are evaluated once before the loop; the control variable retains its last executed value.
+The parser caps nested blocks and expression parsing at 16 levels, and expression trees at 48 levels. Execution caps active subprogram calls at 256 and total statements, loop steps, and live scalar or array cells, including argument snapshots, at one million. Counted-loop bounds and step are evaluated once before the loop; the control variable is assigned before the first test and updated after each iteration, including the final increment. A loop variable cannot be modified or reused inside the loop body.
 
 The runtime supports textbook array declarations with positive literal or integer-constant extents. Scalar procedure arguments must match the declared type. Whole-array arguments must match element type and dimensions. Numeric input and output formatting is delegated to the selected host.
 
@@ -90,6 +90,16 @@ Use Rust 1.93 or later. From the repository root, run:
 ## Install a prebuilt runner
 
 The v0.2.0 release provides native command-line packages for Linux x86_64 (GNU), Windows x86_64 (MSVC), Intel macOS x86_64, and Apple silicon macOS arm64. Download your platform's archive and `SHA256SUMS` from the [latest release](https://github.com/diegopn/potoo-glossa-interpreter/releases/latest), then run the matching commands below from the folder containing both files. Each archive contains `potoo-glossa` (or `potoo-glossa.exe` on Windows) and the repository license. Replace `program.glossa` with your source file.
+
+For releases built with provenance attestations, verify the downloaded archive before extracting it. Install a current GitHub CLI and replace `ARCHIVE` and `TAG` with the archive filename and release tag:
+
+```sh
+gh attestation verify ARCHIVE --repo diegopn/potoo-glossa-interpreter --signer-workflow diegopn/potoo-glossa-interpreter/.github/workflows/release.yml --source-ref refs/tags/TAG
+```
+
+If you have an independently trusted commit SHA, add `--source-digest COMMIT` to pin the source commit.
+
+The v0.2.0 examples below predate these attestations. Their checksums detect corruption when the checksum file is trusted, but do not authenticate the publisher.
 
 ### Linux x86_64 (GNU)
 
@@ -177,7 +187,7 @@ use potoo_glossa_interpreter::{ConsoleHost, run};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let source = r#"ΠΡΟΓΡΑΜΜΑ Hello
 ΑΡΧΗ
-    ΓΡΑΨΕ "Hello from ΓΛΩΣΣΑ"
+    ΓΡΑΨΕ 'Hello from ΓΛΩΣΣΑ'
 ΤΕΛΟΣ_ΠΡΟΓΡΑΜΜΑΤΟΣ"#;
     run(source, &mut ConsoleHost)?;
     Ok(())

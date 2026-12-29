@@ -34,7 +34,7 @@ impl<'a> Machine<'a> {
                     }
                     builtin(name, &values, *span)
                 } else {
-                    let values = self.evaluate_arguments(arguments, host)?;
+                    let values = self.evaluate_arguments(arguments, false, host)?;
                     self.call_function(name, &values, *span, host)
                 }
             }
@@ -68,6 +68,13 @@ impl<'a> Machine<'a> {
                 span,
             } => {
                 let left_value = self.expression(left, host)?;
+                if (operator == "ΚΑΙ" || operator == "Ή") && !self.is_logical_expression(right)
+                {
+                    return Err(Self::error(
+                        *span,
+                        "logical operators require logical values",
+                    ));
+                }
                 if operator == "ΚΑΙ" && !self.logical(left_value.clone(), *span)? {
                     return Ok(Value::Logical(false));
                 }
@@ -77,6 +84,44 @@ impl<'a> Machine<'a> {
                 let right_value = self.expression(right, host)?;
                 binary(operator, left_value, right_value, *span)
             }
+        }
+    }
+
+    fn is_logical_expression(&self, expression: &Expression) -> bool {
+        match expression {
+            Expression::Literal(Value::Logical(_), _) => true,
+            Expression::Name(name, _) => {
+                self.cells
+                    .get(name)
+                    .is_some_and(|cell| cell.ty == Type::Logical)
+                    || matches!(self.constant(name), Some(Value::Logical(_)))
+                    || self.routines.get(name).is_some_and(|routine| {
+                        matches!(routine.kind, RoutineKind::Function(Type::Logical))
+                    })
+            }
+            Expression::Index(name, _, _) => self
+                .cells
+                .get(name)
+                .is_some_and(|cell| cell.ty == Type::Logical),
+            Expression::Call(name, _, _) => self.routines.get(name).is_some_and(|routine| {
+                matches!(routine.kind, RoutineKind::Function(Type::Logical))
+            }),
+            Expression::Unary {
+                operator, value, ..
+            } => operator == "ΟΧΙ" && self.is_logical_expression(value),
+            Expression::Binary {
+                operator,
+                left,
+                right,
+                ..
+            } => match operator.as_str() {
+                "ΚΑΙ" | "Ή" => {
+                    self.is_logical_expression(left) && self.is_logical_expression(right)
+                }
+                "=" | "<>" | "<" | "<=" | ">" | ">=" => true,
+                _ => false,
+            },
+            _ => false,
         }
     }
 

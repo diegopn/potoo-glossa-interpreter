@@ -92,6 +92,7 @@ struct Routine {
 enum CaseAlternative {
     Value(Expression),
     Range(Expression, Expression),
+    Compare(String, Expression),
 }
 
 #[derive(Clone, Debug)]

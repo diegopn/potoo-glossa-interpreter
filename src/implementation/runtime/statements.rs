@@ -1,5 +1,5 @@
 use super::input::parse_input;
-use super::value_ops::{compare, matches_type, type_name, type_name_for};
+use super::value_ops::{binary, compare, matches_type, type_name, type_name_for};
 use super::*;
 
 impl<'a> Machine<'a> {
@@ -35,6 +35,15 @@ impl<'a> Machine<'a> {
                 self.assign(target, value, host)
             }
             Statement::Read { targets, .. } => {
+                if targets
+                    .iter()
+                    .any(|target| self.active_counters.iter().any(|name| name == &target.name))
+                {
+                    return Err(Self::error(
+                        span,
+                        "a counted-loop variable cannot be read into",
+                    ));
+                }
                 let raw_values = host.read_values(targets.len()).map_err(RunError::Host)?;
                 if raw_values.len() != targets.len() {
                     return Err(Self::error(
@@ -125,6 +134,15 @@ impl<'a> Machine<'a> {
                             return self.block(body, host);
                         }
                     }
+                    CaseAlternative::Compare(operator, expression) => {
+                        let candidate = self.expression(expression, host)?;
+                        if self.logical(
+                            binary(operator, selected.clone(), candidate, expression.span())?,
+                            expression.span(),
+                        )? {
+                            return self.block(body, host);
+                        }
+                    }
                     CaseAlternative::Range(start, end) => {
                         let lower = self.expression(start, host)?;
                         let upper = self.expression(end, host)?;
@@ -201,38 +219,89 @@ impl<'a> Machine<'a> {
         host: &mut impl Host,
     ) -> Result<(), RunError> {
         let start_value = self.expression(start, host)?;
-        let start = self.integer(start_value, start.span())?;
         let end_value = self.expression(end, host)?;
-        let end = self.integer(end_value, end.span())?;
         let step_value = self.expression(step, host)?;
-        let step = self.integer(step_value, step.span())?;
-        if step == 0 {
-            return Err(Self::error(span, "a counted-loop step cannot be zero"));
-        }
         let target = LValue {
             name: variable.to_owned(),
             indexes: Vec::new(),
             span,
         };
-        if self.target_type(&target)? != Type::Integer {
+        if self.active_counters.iter().any(|name| name == variable) {
             return Err(Self::error(
                 span,
-                "the ΓΙΑ control variable must be integer",
+                "a counted-loop variable cannot be reused in a nested loop",
             ));
         }
-        let mut current = start;
+        let ty = self.target_type(&target)?;
+        let (mut current, end, step) = match ty {
+            Type::Integer => (
+                Value::Integer(self.integer(start_value, start.span())?),
+                Value::Integer(self.integer(end_value, end.span())?),
+                Value::Integer(self.integer(step_value, step.span())?),
+            ),
+            Type::Real => {
+                let number = |value, location| match value {
+                    Value::Integer(n) => Ok(Value::Real(n as f64)),
+                    Value::Real(n) if n.is_finite() => Ok(Value::Real(n)),
+                    _ => Err(Self::error(location, "numeric loop bounds required")),
+                };
+                (
+                    number(start_value, start.span())?,
+                    number(end_value, end.span())?,
+                    number(step_value, step.span())?,
+                )
+            }
+            _ => {
+                return Err(Self::error(
+                    span,
+                    "the ΓΙΑ control variable must be numeric",
+                ));
+            }
+        };
+        let negative = compare(
+            &step,
+            &match ty {
+                Type::Integer => Value::Integer(0),
+                _ => Value::Real(0.0),
+            },
+            span,
+        )?;
+        if negative.is_eq() {
+            return Err(Self::error(span, "a counted-loop step cannot be zero"));
+        }
+        self.assign(&target, current.clone(), host)?;
         let mut first = true;
-        while (step > 0 && current <= end) || (step < 0 && current >= end) {
+        loop {
+            let ordering = compare(&current, &end, span)?;
+            if (negative.is_gt() && ordering.is_gt()) || (negative.is_lt() && ordering.is_lt()) {
+                break;
+            }
             if !first {
                 self.debug_before(span, host)?;
             }
             first = false;
             self.tick(span, host)?;
-            self.assign(&target, Value::Integer(current), host)?;
-            self.block(body, host)?;
-            current = current
-                .checked_add(step)
-                .ok_or_else(|| Self::error(span, "counted-loop variable overflowed"))?;
+            self.active_counters.push(variable.to_owned());
+            let result = self.block(body, host);
+            self.active_counters.pop();
+            result?;
+            let next = match (&current, &step) {
+                (Value::Integer(current), Value::Integer(step)) => Value::Integer(
+                    current
+                        .checked_add(*step)
+                        .ok_or_else(|| Self::error(span, "counted-loop variable overflowed"))?,
+                ),
+                (Value::Real(current), Value::Real(step)) => {
+                    let next = current + step;
+                    if !next.is_finite() || next == *current {
+                        return Err(Self::error(span, "counted-loop variable cannot advance"));
+                    }
+                    Value::Real(next)
+                }
+                _ => unreachable!(),
+            };
+            current = next;
+            self.assign(&target, current.clone(), host)?;
         }
         Ok(())
     }
@@ -287,6 +356,12 @@ impl<'a> Machine<'a> {
         value: Value,
         span: Span,
     ) -> Result<(), RunError> {
+        if self.active_counters.iter().any(|counter| counter == name) {
+            return Err(Self::error(
+                span,
+                format!("counted-loop variable {name} cannot be modified in its body"),
+            ));
+        }
         if self.contains_constant(name) {
             return Err(Self::error(
                 span,
