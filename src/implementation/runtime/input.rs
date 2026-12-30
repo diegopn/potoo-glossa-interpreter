@@ -3,7 +3,8 @@ use super::*;
 
 pub(super) fn parse_input(raw: &str, ty: Type, span: Span) -> Result<Value, RunError> {
     let invalid = || {
-        Machine::error(
+        Machine::error_code(
+            DiagnosticCode::TypeMismatch,
             span,
             format!("cannot read {raw:?} as {}", type_name_for(ty)),
         )
@@ -25,4 +26,47 @@ pub(super) fn parse_input(raw: &str, ty: Type, span: Span) -> Result<Value, RunE
             _ => Err(invalid()),
         },
     }
+}
+
+/// Split multiple console values on whitespace, allowing quoted text fields.
+pub(super) fn console_fields(line: &str) -> io::Result<Vec<String>> {
+    let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "invalid quoted input field");
+    let mut characters = line.chars().peekable();
+    let mut fields = Vec::new();
+    while let Some(&character) = characters.peek() {
+        if character.is_whitespace() {
+            characters.next();
+            continue;
+        }
+        let mut field = String::new();
+        if character == '"' {
+            characters.next();
+            loop {
+                match characters.next() {
+                    Some('"') if characters.peek() == Some(&'"') => {
+                        characters.next();
+                        field.push('"');
+                    }
+                    Some('"') => break,
+                    Some(character) => field.push(character),
+                    None => return Err(invalid()),
+                }
+            }
+            if characters
+                .peek()
+                .is_some_and(|character| !character.is_whitespace())
+            {
+                return Err(invalid());
+            }
+        } else {
+            while characters
+                .peek()
+                .is_some_and(|character| !character.is_whitespace())
+            {
+                field.push(characters.next().expect("peeked character"));
+            }
+        }
+        fields.push(field);
+    }
+    Ok(fields)
 }

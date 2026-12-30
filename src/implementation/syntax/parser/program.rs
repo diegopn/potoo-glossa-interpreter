@@ -4,7 +4,7 @@ impl Parser {
     pub(super) fn program(&mut self) -> Result<Program, Vec<Diagnostic>> {
         self.skip_newlines();
         self.take_word("ΠΡΟΓΡΑΜΜΑ")?;
-        self.take_identifier()?;
+        let (program_name, _) = self.take_identifier()?;
         self.end_line()?;
         self.skip_newlines();
         let constants = self.constants_section()?;
@@ -14,6 +14,19 @@ impl Parser {
         self.end_line()?;
         let statements = self.block(&["ΤΕΛΟΣ_ΠΡΟΓΡΑΜΜΑΤΟΣ"])?;
         self.take_word("ΤΕΛΟΣ_ΠΡΟΓΡΑΜΜΑΤΟΣ")?;
+        if matches!(&self.current().kind, TokenKind::Word(word)
+            if !self.editor || !is_reserved_identifier(word))
+        {
+            let (end_name, span) = self.take_identifier()?;
+            if end_name != program_name {
+                return Err(vec![Diagnostic {
+                    code: crate::DiagnosticCode::ExpectedSyntax,
+                    kind: crate::DiagnosticKind::Syntax,
+                    span,
+                    message: format!("program ends with {end_name}, expected {program_name}"),
+                }]);
+            }
+        }
         self.end_line()?;
 
         let mut routines = HashMap::new();
@@ -25,6 +38,8 @@ impl Parser {
             let routine = self.routine()?;
             if routines.contains_key(&routine.name) {
                 return Err(vec![Diagnostic {
+                    code: crate::DiagnosticCode::DuplicateDeclaration,
+                    kind: crate::DiagnosticKind::Syntax,
                     span: routine.span,
                     message: format!("duplicate subprogram {}", routine.name),
                 }]);
@@ -48,18 +63,45 @@ impl Parser {
         let mut constants = Vec::new();
         loop {
             self.skip_newlines();
-            if self.word_is("ΜΕΤΑΒΛΗΤΕΣ") || self.word_is("ΑΡΧΗ") {
+            if self.word_is("ΜΕΤΑΒΛΗΤΕΣ")
+                || self.word_is("ΑΡΧΗ")
+                || (self.editor && matches!(self.current().kind, TokenKind::End))
+            {
+                break;
+            }
+            if self.editor
+                && matches!(&self.current().kind, TokenKind::Word(word) if is_reserved_identifier(word))
+                && self.clone().statement().is_ok()
+            {
                 break;
             }
             let (name, span) = self.take_identifier()?;
             self.take_symbol("=")?;
-            let value = self.constant_value()?;
+            if self.editor && matches!(self.current().kind, TokenKind::Newline | TokenKind::End) {
+                self.skip_newlines();
+                continue;
+            }
+            let value = match self.constant_value() {
+                Ok(value) => value,
+                Err(_) if self.editor => {
+                    while self.current().span.line <= span.line
+                        && !matches!(self.current().kind, TokenKind::End)
+                    {
+                        self.advance();
+                    }
+                    self.skip_newlines();
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             self.end_line()?;
             if constants
                 .iter()
                 .any(|constant: &Constant| constant.name == name)
             {
                 return Err(vec![Diagnostic {
+                    code: crate::DiagnosticCode::DuplicateDeclaration,
+                    kind: crate::DiagnosticKind::Syntax,
                     span,
                     message: format!("duplicate constant {name}"),
                 }]);
@@ -82,12 +124,20 @@ impl Parser {
         let token = self.advance();
         match token.kind {
             TokenKind::Number(number) => {
+                if negative
+                    && number == "9223372036854775808"
+                    && !(self.comma_decimal && self.symbol_is(","))
+                {
+                    return Ok(Value::Integer(i64::MIN));
+                }
                 let value = self.numeric_literal(number, token.span)?;
                 if negative {
                     match value {
                         Value::Integer(value) => {
                             value.checked_neg().map(Value::Integer).ok_or_else(|| {
                                 vec![Diagnostic {
+                                    code: crate::DiagnosticCode::ExpectedSyntax,
+                                    kind: crate::DiagnosticKind::Syntax,
                                     span: token.span,
                                     message: "constant value is out of range".to_owned(),
                                 }]
@@ -107,7 +157,10 @@ impl Parser {
             TokenKind::Word(value) if !negative && value == "ΨΕΥΔΗΣ" => {
                 Ok(Value::Logical(false))
             }
-            _ => self.diagnostic("a symbolic constant must have a literal value"),
+            _ => self.diagnostic_code(
+                crate::DiagnosticCode::ConstantLiteral,
+                "a symbolic constant must have a literal value",
+            ),
         }
     }
 
@@ -145,6 +198,8 @@ impl Parser {
                 .map(Value::Real)
                 .ok_or_else(|| {
                     vec![Diagnostic {
+                        code: crate::DiagnosticCode::ExpectedSyntax,
+                        kind: crate::DiagnosticKind::Syntax,
                         span,
                         message: "numeric literal is out of range".to_owned(),
                     }]
@@ -152,6 +207,8 @@ impl Parser {
         } else {
             normalized.parse::<i64>().map(Value::Integer).map_err(|_| {
                 vec![Diagnostic {
+                    code: crate::DiagnosticCode::ExpectedSyntax,
+                    kind: crate::DiagnosticKind::Syntax,
                     span,
                     message: "numeric literal is out of range".to_owned(),
                 }]
@@ -171,7 +228,9 @@ impl Parser {
         let mut declarations = Vec::new();
         loop {
             self.skip_newlines();
-            if self.word_is("ΑΡΧΗ") {
+            if self.word_is("ΑΡΧΗ")
+                || (self.editor && matches!(self.current().kind, TokenKind::End))
+            {
                 break;
             }
             let ty = match &self.current().kind {
@@ -180,9 +239,20 @@ impl Parser {
                     "ΠΡΑΓΜΑΤΙΚΕΣ" => Type::Real,
                     "ΧΑΡΑΚΤΗΡΕΣ" => Type::Character,
                     "ΛΟΓΙΚΕΣ" => Type::Logical,
-                    _ => return self.diagnostic("expected a declared data type or ΑΡΧΗ"),
+                    _ if self.editor && self.clone().statement().is_ok() => break,
+                    _ => {
+                        return self.diagnostic_code(
+                            crate::DiagnosticCode::DeclarationType,
+                            "expected a declared data type or ΑΡΧΗ",
+                        );
+                    }
                 },
-                _ => return self.diagnostic("expected a declared data type or ΑΡΧΗ"),
+                _ => {
+                    return self.diagnostic_code(
+                        crate::DiagnosticCode::DeclarationType,
+                        "expected a declared data type or ΑΡΧΗ",
+                    );
+                }
             };
             let declaration_span = self.advance().span;
             self.take_symbol(":")?;
@@ -192,7 +262,20 @@ impl Parser {
                 if self.symbol_is("[") {
                     self.advance();
                     loop {
-                        let token = self.advance();
+                        let token = if self.editor
+                            && (self.symbol_is("]")
+                                || self.symbol_is(",")
+                                || matches!(
+                                    self.current().kind,
+                                    TokenKind::Newline | TokenKind::End
+                                )) {
+                            Token {
+                                kind: TokenKind::End,
+                                span: self.current().span,
+                            }
+                        } else {
+                            self.advance()
+                        };
                         let extent = match token.kind {
                             TokenKind::Number(value) => value.parse::<usize>().ok(),
                             TokenKind::Word(name) => constants.iter().find_map(|constant| {
@@ -206,16 +289,22 @@ impl Parser {
                             }),
                             _ => None,
                         }
+                        .or_else(|| self.editor.then_some(0))
                         .ok_or_else(|| {
                             vec![Diagnostic {
+                                code: crate::DiagnosticCode::ArrayDimensions,
+                                kind: crate::DiagnosticKind::Syntax,
                                 span: token.span,
                                 message:
                                     "array extents must be positive integer literals or constants"
                                         .to_owned(),
                             }]
                         })?;
-                        if extent == 0 {
-                            return self.diagnostic("array extents must be positive");
+                        if extent == 0 && !self.editor {
+                            return self.diagnostic_code(
+                                crate::DiagnosticCode::ArrayDimensions,
+                                "array extents must be positive",
+                            );
                         }
                         dimensions.push(extent);
                         if self.symbol_is(",") {
@@ -259,18 +348,38 @@ impl Parser {
         let mut parameters = Vec::new();
         if self.symbol_is("(") {
             self.advance();
-            if !self.symbol_is(")") {
+            if !self.symbol_is(")")
+                && !(self.editor
+                    && matches!(self.current().kind, TokenKind::Newline | TokenKind::End))
+            {
                 parameters.push(self.take_identifier()?.0);
                 while self.symbol_is(",") {
                     self.advance();
+                    if self.editor
+                        && matches!(self.current().kind, TokenKind::Newline | TokenKind::End)
+                    {
+                        break;
+                    }
                     parameters.push(self.take_identifier()?.0);
                 }
             }
             self.take_symbol(")")?;
         }
+        let mut editor_result_unknown = false;
         let kind = if matches!(kind, RoutineKind::Function(_)) {
-            self.take_symbol(":")?;
-            RoutineKind::Function(self.singular_type()?)
+            if self.editor && matches!(self.current().kind, TokenKind::Newline | TokenKind::End) {
+                editor_result_unknown = true;
+                RoutineKind::Function(Type::Integer)
+            } else {
+                self.take_symbol(":")?;
+                if self.editor && matches!(self.current().kind, TokenKind::Newline | TokenKind::End)
+                {
+                    editor_result_unknown = true;
+                    RoutineKind::Function(Type::Integer)
+                } else {
+                    RoutineKind::Function(self.singular_type()?)
+                }
+            }
         } else {
             kind
         };
@@ -283,8 +392,10 @@ impl Parser {
 
         for parameter in &parameters {
             let declaration = declarations.iter().find(|item| item.name == *parameter);
-            if declaration.is_none() {
+            if declaration.is_none() && !self.editor {
                 return Err(vec![Diagnostic {
+                    code: crate::DiagnosticCode::ParameterDeclaration,
+                    kind: crate::DiagnosticKind::Syntax,
                     span,
                     message: format!("parameter {parameter} must be declared in ΜΕΤΑΒΛΗΤΕΣ"),
                 }]);
@@ -293,8 +404,10 @@ impl Parser {
         let mut unique_parameters = parameters.clone();
         unique_parameters.sort();
         unique_parameters.dedup();
-        if unique_parameters.len() != parameters.len() {
+        if unique_parameters.len() != parameters.len() && !self.editor {
             return Err(vec![Diagnostic {
+                code: crate::DiagnosticCode::DuplicateDeclaration,
+                kind: crate::DiagnosticKind::Syntax,
                 span,
                 message: "subprogram parameter names must be unique".to_owned(),
             }]);
@@ -303,16 +416,20 @@ impl Parser {
         if let RoutineKind::Function(return_type) = kind {
             if declarations.iter().any(|item| item.name == name) {
                 return Err(vec![Diagnostic {
+                    code: crate::DiagnosticCode::DuplicateDeclaration,
+                    kind: crate::DiagnosticKind::Syntax,
                     span,
                     message: format!("function result name {name} is already declared"),
                 }]);
             }
-            declarations.push(Declaration {
-                name: name.clone(),
-                ty: return_type,
-                dimensions: Vec::new(),
-                span,
-            });
+            if !editor_result_unknown {
+                declarations.push(Declaration {
+                    name: name.clone(),
+                    ty: return_type,
+                    dimensions: Vec::new(),
+                    span,
+                });
+            }
         }
 
         let terminator = match kind {
@@ -326,6 +443,7 @@ impl Parser {
         Ok(Routine {
             name,
             kind,
+            editor_result_unknown,
             parameters,
             constants,
             declarations,
@@ -353,9 +471,15 @@ impl Parser {
                     self.advance();
                     Ok(Type::Logical)
                 }
-                _ => self.diagnostic("expected a function result type"),
+                _ => self.diagnostic_code(
+                    crate::DiagnosticCode::FunctionResultType,
+                    "expected a function result type",
+                ),
             },
-            _ => self.diagnostic("expected a function result type"),
+            _ => self.diagnostic_code(
+                crate::DiagnosticCode::FunctionResultType,
+                "expected a function result type",
+            ),
         }
     }
 }

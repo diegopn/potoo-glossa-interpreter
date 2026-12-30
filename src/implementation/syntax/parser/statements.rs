@@ -2,8 +2,8 @@ use super::*;
 
 impl Parser {
     pub(super) fn block(&mut self, stops: &[&str]) -> Result<Vec<Statement>, Vec<Diagnostic>> {
-        if self.block_depth >= 256 {
-            return self.diagnostic("block nesting exceeds the 256-level parser limit");
+        if self.block_depth >= 16 {
+            return self.diagnostic("block nesting exceeds the 16-level parser limit");
         }
         self.block_depth += 1;
         let result = self.block_inner(stops);
@@ -15,6 +15,13 @@ impl Parser {
         let mut statements = Vec::new();
         loop {
             self.skip_newlines();
+            if self.editor
+                && (matches!(self.current().kind, TokenKind::End)
+                    || matches!(&self.current().kind, TokenKind::Word(word)
+                    if word.starts_with("ΤΕΛΟΣ_") || word == "ΔΙΑΔΙΚΑΣΙΑ" || word == "ΣΥΝΑΡΤΗΣΗ"))
+            {
+                return Ok(statements);
+            }
             if matches!(self.current().kind, TokenKind::End) {
                 return self.diagnostic("unexpected end of source inside a block");
             }
@@ -26,11 +33,15 @@ impl Parser {
         }
     }
 
-    fn statement(&mut self) -> Result<Statement, Vec<Diagnostic>> {
+    pub(super) fn statement(&mut self) -> Result<Statement, Vec<Diagnostic>> {
         self.skip_newlines();
         match &self.current().kind {
             TokenKind::Word(word) if word == "ΔΙΑΒΑΣΕ" => self.read_statement(),
-            TokenKind::Word(word) if word == "ΓΡΑΨΕ" => self.write_statement(),
+            TokenKind::Word(word)
+                if word == crate::implementation::language_info::OUTPUT_COMMAND =>
+            {
+                self.write_statement()
+            }
             TokenKind::Word(word) if word == "ΑΝ" => self.if_statement(),
             TokenKind::Word(word) if word == "ΕΠΙΛΕΞΕ" => self.select_statement(),
             TokenKind::Word(word) if word == "ΟΣΟ" => self.while_statement(),
@@ -162,6 +173,16 @@ impl Parser {
     }
 
     fn select_alternative(&mut self) -> Result<CaseAlternative, Vec<Diagnostic>> {
+        if let TokenKind::Symbol(operator) = &self.current().kind
+            && ["=", "<>", "<", "<=", ">", ">="].contains(&operator.as_str())
+        {
+            let operator = operator.clone();
+            self.advance();
+            return Ok(CaseAlternative::Compare(
+                operator,
+                self.expression_without_decimal_comma(0)?,
+            ));
+        }
         if self.word_is("ΑΠΟ") {
             self.advance();
             let start = self.expression_without_decimal_comma(0)?;
@@ -206,7 +227,9 @@ impl Parser {
         } else {
             Expression::Literal(Value::Integer(1), span)
         };
-        self.take_word("ΕΠΑΝΑΛΑΒΕ")?;
+        if self.word_is("ΕΠΑΝΑΛΑΒΕ") {
+            self.advance();
+        }
         self.end_line()?;
         let body = self.block(&["ΤΕΛΟΣ_ΕΠΑΝΑΛΗΨΗΣ"])?;
         self.take_word("ΤΕΛΟΣ_ΕΠΑΝΑΛΗΨΗΣ")?;
@@ -224,7 +247,7 @@ impl Parser {
     fn assignment_statement(&mut self) -> Result<Statement, Vec<Diagnostic>> {
         let target = self.lvalue()?;
         let span = target.span;
-        self.take_symbol("<-")?;
+        self.take_symbol(crate::ASSIGNMENT_OPERATOR)?;
         let value = self.expression(0)?;
         self.end_line()?;
         Ok(Statement::Assign {
@@ -263,7 +286,7 @@ impl Parser {
         Ok(arguments)
     }
 
-    fn lvalue(&mut self) -> Result<LValue, Vec<Diagnostic>> {
+    pub(super) fn lvalue(&mut self) -> Result<LValue, Vec<Diagnostic>> {
         let (name, span) = self.take_identifier()?;
         let indexes = if self.symbol_is("[") {
             self.advance();

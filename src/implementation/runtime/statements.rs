@@ -1,5 +1,5 @@
 use super::input::parse_input;
-use super::value_ops::{compare, matches_type, type_name, type_name_for};
+use super::value_ops::{binary, compare, matches_type, type_name, type_name_for};
 use super::*;
 
 impl<'a> Machine<'a> {
@@ -26,7 +26,8 @@ impl<'a> Machine<'a> {
             | Statement::RepeatUntil { span, .. }
             | Statement::For { span, .. } => *span,
         };
-        self.tick(span)?;
+        self.debug_before(span, host)?;
+        self.tick(span, host)?;
 
         match statement {
             Statement::Assign { target, value, .. } => {
@@ -34,6 +35,15 @@ impl<'a> Machine<'a> {
                 self.assign(target, value, host)
             }
             Statement::Read { targets, .. } => {
+                if targets
+                    .iter()
+                    .any(|target| self.active_counters.iter().any(|name| name == &target.name))
+                {
+                    return Err(Self::error(
+                        span,
+                        "a counted-loop variable cannot be read into",
+                    ));
+                }
                 let raw_values = host.read_values(targets.len()).map_err(RunError::Host)?;
                 if raw_values.len() != targets.len() {
                     return Err(Self::error(
@@ -124,6 +134,15 @@ impl<'a> Machine<'a> {
                             return self.block(body, host);
                         }
                     }
+                    CaseAlternative::Compare(operator, expression) => {
+                        let candidate = self.expression(expression, host)?;
+                        if self.logical(
+                            binary(operator, selected.clone(), candidate, expression.span())?,
+                            expression.span(),
+                        )? {
+                            return self.block(body, host);
+                        }
+                    }
                     CaseAlternative::Range(start, end) => {
                         let lower = self.expression(start, host)?;
                         let upper = self.expression(end, host)?;
@@ -150,12 +169,17 @@ impl<'a> Machine<'a> {
         span: Span,
         host: &mut impl Host,
     ) -> Result<(), RunError> {
+        let mut first = true;
         loop {
+            if !first {
+                self.debug_before(span, host)?;
+            }
+            first = false;
             let value = self.expression(condition, host)?;
             if !self.logical(value, condition.span())? {
                 break;
             }
-            self.tick(span)?;
+            self.tick(span, host)?;
             self.block(body, host)?;
         }
         Ok(())
@@ -168,8 +192,13 @@ impl<'a> Machine<'a> {
         span: Span,
         host: &mut impl Host,
     ) -> Result<(), RunError> {
+        let mut first = true;
         loop {
-            self.tick(span)?;
+            if !first {
+                self.debug_before(span, host)?;
+            }
+            first = false;
+            self.tick(span, host)?;
             self.block(body, host)?;
             let value = self.expression(condition, host)?;
             if self.logical(value, condition.span())? {
@@ -190,33 +219,98 @@ impl<'a> Machine<'a> {
         host: &mut impl Host,
     ) -> Result<(), RunError> {
         let start_value = self.expression(start, host)?;
-        let start = self.integer(start_value, start.span())?;
         let end_value = self.expression(end, host)?;
-        let end = self.integer(end_value, end.span())?;
         let step_value = self.expression(step, host)?;
-        let step = self.integer(step_value, step.span())?;
-        if step == 0 {
-            return Err(Self::error(span, "a counted-loop step cannot be zero"));
-        }
         let target = LValue {
             name: variable.to_owned(),
             indexes: Vec::new(),
             span,
         };
-        if self.target_type(&target)? != Type::Integer {
+        if self.active_counters.iter().any(|name| name == variable) {
             return Err(Self::error(
                 span,
-                "the ΓΙΑ control variable must be integer",
+                "a counted-loop variable cannot be reused in a nested loop",
             ));
         }
-        let mut current = start;
-        while (step > 0 && current <= end) || (step < 0 && current >= end) {
-            self.tick(span)?;
-            self.assign(&target, Value::Integer(current), host)?;
-            self.block(body, host)?;
-            current = current
-                .checked_add(step)
-                .ok_or_else(|| Self::error(span, "counted-loop variable overflowed"))?;
+        let ty = self.target_type(&target)?;
+        let (mut current, end, step) = match ty {
+            Type::Integer => (
+                Value::Integer(self.integer(start_value, start.span())?),
+                Value::Integer(self.integer(end_value, end.span())?),
+                Value::Integer(self.integer(step_value, step.span())?),
+            ),
+            Type::Real => {
+                let number = |value, location| match value {
+                    Value::Integer(n) => Ok(Value::Real(n as f64)),
+                    Value::Real(n) if n.is_finite() => Ok(Value::Real(n)),
+                    _ => Err(Self::error_code(
+                        DiagnosticCode::TypeMismatch,
+                        location,
+                        "numeric loop bounds required",
+                    )),
+                };
+                (
+                    number(start_value, start.span())?,
+                    number(end_value, end.span())?,
+                    number(step_value, step.span())?,
+                )
+            }
+            _ => {
+                return Err(Self::error_code(
+                    DiagnosticCode::TypeMismatch,
+                    span,
+                    "the ΓΙΑ control variable must be numeric",
+                ));
+            }
+        };
+        let negative = compare(
+            &step,
+            &match ty {
+                Type::Integer => Value::Integer(0),
+                _ => Value::Real(0.0),
+            },
+            span,
+        )?;
+        if negative.is_eq() {
+            return Err(Self::error_code(
+                DiagnosticCode::LoopStep,
+                span,
+                "a counted-loop step cannot be zero",
+            ));
+        }
+        self.assign(&target, current.clone(), host)?;
+        let mut first = true;
+        loop {
+            let ordering = compare(&current, &end, span)?;
+            if (negative.is_gt() && ordering.is_gt()) || (negative.is_lt() && ordering.is_lt()) {
+                break;
+            }
+            if !first {
+                self.debug_before(span, host)?;
+            }
+            first = false;
+            self.tick(span, host)?;
+            self.active_counters.push(variable.to_owned());
+            let result = self.block(body, host);
+            self.active_counters.pop();
+            result?;
+            let next = match (&current, &step) {
+                (Value::Integer(current), Value::Integer(step)) => Value::Integer(
+                    current
+                        .checked_add(*step)
+                        .ok_or_else(|| Self::error(span, "counted-loop variable overflowed"))?,
+                ),
+                (Value::Real(current), Value::Real(step)) => {
+                    let next = current + step;
+                    if !next.is_finite() || next == *current {
+                        return Err(Self::error(span, "counted-loop variable cannot advance"));
+                    }
+                    Value::Real(next)
+                }
+                _ => unreachable!(),
+            };
+            current = next;
+            self.assign(&target, current.clone(), host)?;
         }
         Ok(())
     }
@@ -225,12 +319,14 @@ impl<'a> Machine<'a> {
         if let Some(cell) = self.cells.get(&target.name) {
             Ok(cell.ty)
         } else if self.contains_constant(&target.name) {
-            Err(Self::error(
+            Err(Self::error_code(
+                DiagnosticCode::TypeMismatch,
                 target.span,
                 format!("constant {} cannot be assigned", target.name),
             ))
         } else {
-            Err(Self::error(
+            Err(Self::error_code(
+                DiagnosticCode::UnknownVariable,
                 target.span,
                 format!("unknown variable {}", target.name),
             ))
@@ -246,10 +342,13 @@ impl<'a> Machine<'a> {
         for expression in expressions {
             let value = self.expression(expression, host)?;
             let index = self.integer(value, expression.span())?;
-            indexes.push(
-                usize::try_from(index)
-                    .map_err(|_| Self::error(expression.span(), "array index must be positive"))?,
-            );
+            indexes.push(usize::try_from(index).map_err(|_| {
+                Self::error_code(
+                    DiagnosticCode::ArrayIndex,
+                    expression.span(),
+                    "array index must be positive",
+                )
+            })?);
         }
         Ok(indexes)
     }
@@ -271,19 +370,30 @@ impl<'a> Machine<'a> {
         value: Value,
         span: Span,
     ) -> Result<(), RunError> {
-        if self.contains_constant(name) {
+        if self.active_counters.iter().any(|counter| counter == name) {
             return Err(Self::error(
+                span,
+                format!("counted-loop variable {name} cannot be modified in its body"),
+            ));
+        }
+        if self.contains_constant(name) {
+            return Err(Self::error_code(
+                DiagnosticCode::TypeMismatch,
                 span,
                 format!("constant {name} cannot be assigned"),
             ));
         }
-        let cell = self
-            .cells
-            .get_mut(name)
-            .ok_or_else(|| Self::error(span, format!("unknown variable {name}")))?;
+        let cell = self.cells.get_mut(name).ok_or_else(|| {
+            Self::error_code(
+                DiagnosticCode::UnknownVariable,
+                span,
+                format!("unknown variable {name}"),
+            )
+        })?;
         let offset = cell.offset(indexes, span).map_err(RunError::Runtime)?;
         if !matches_type(cell.ty, &value) {
-            return Err(Self::error(
+            return Err(Self::error_code(
+                DiagnosticCode::TypeMismatch,
                 span,
                 format!(
                     "value of type {} cannot be assigned to {}",
@@ -302,23 +412,29 @@ impl<'a> Machine<'a> {
         value: Cell,
     ) -> Result<(), RunError> {
         if !target.whole_array || !target.indexes.is_empty() {
-            return Err(Self::error(
+            return Err(Self::error_code(
+                DiagnosticCode::Arguments,
                 target.span,
                 "array output requires an array variable",
             ));
         }
         if self.contains_constant(&target.name) {
-            return Err(Self::error(
+            return Err(Self::error_code(
+                DiagnosticCode::TypeMismatch,
                 target.span,
                 format!("constant {} cannot be assigned", target.name),
             ));
         }
-        let cell = self
-            .cells
-            .get_mut(&target.name)
-            .ok_or_else(|| Self::error(target.span, format!("unknown array {}", target.name)))?;
+        let cell = self.cells.get_mut(&target.name).ok_or_else(|| {
+            Self::error_code(
+                DiagnosticCode::UnknownVariable,
+                target.span,
+                format!("unknown array {}", target.name),
+            )
+        })?;
         if cell.ty != value.ty || cell.dimensions != value.dimensions {
-            return Err(Self::error(
+            return Err(Self::error_code(
+                DiagnosticCode::Arguments,
                 target.span,
                 "returned array type or dimensions do not match the actual argument",
             ));
@@ -335,16 +451,21 @@ impl<'a> Machine<'a> {
     ) -> Result<Value, RunError> {
         if let Some(cell) = self.cells.get(name) {
             let offset = cell.offset(indexes, span).map_err(RunError::Runtime)?;
-            return cell.values[offset]
-                .clone()
-                .ok_or_else(|| Self::error(span, format!("variable {name} is uninitialized")));
+            return cell.values[offset].clone().ok_or_else(|| {
+                Self::error_code(
+                    DiagnosticCode::Uninitialized,
+                    span,
+                    format!("variable {name} is uninitialized"),
+                )
+            });
         }
         if indexes.is_empty() {
             if let Some(value) = self.constant(name) {
                 return Ok(value.clone());
             }
         }
-        Err(Self::error(
+        Err(Self::error_code(
+            DiagnosticCode::UnknownVariable,
             span,
             format!("unknown variable or constant {name}"),
         ))

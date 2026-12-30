@@ -32,7 +32,11 @@ fn number(value: Value, span: Span) -> Result<f64, RunError> {
     match value {
         Value::Integer(value) => Ok(value as f64),
         Value::Real(value) => Ok(value),
-        _ => Err(Machine::error(span, "numeric value required")),
+        _ => Err(Machine::error_code(
+            DiagnosticCode::TypeMismatch,
+            span,
+            "numeric value required",
+        )),
     }
 }
 
@@ -45,18 +49,21 @@ fn numeric_result(value: f64, span: Span) -> Result<Value, RunError> {
 }
 
 pub(in crate::implementation) fn is_builtin(name: &str) -> bool {
-    matches!(
-        name,
-        "ΗΜ" | "ΣΥΝ" | "ΕΦ" | "Τ_Ρ" | "ΛΟΓ" | "Ε" | "Α_Μ" | "Α_Τ"
-    )
+    BUILTINS.contains(&name)
 }
 
 pub(super) fn builtin(name: &str, arguments: &[Value], span: Span) -> Result<Value, RunError> {
     if arguments.len() != 1 {
-        return Err(Machine::error(
+        return Err(Machine::error_code(
+            DiagnosticCode::Arguments,
             span,
             format!("built-in function {name} expects one argument"),
         ));
+    }
+    if name == "Α_Μ"
+        && let Value::Integer(integer) = arguments[0]
+    {
+        return Ok(Value::Integer(integer));
     }
     let value = number(arguments[0].clone(), span)?;
     let result = match name {
@@ -85,9 +92,33 @@ pub(super) fn builtin(name: &str, arguments: &[Value], span: Span) -> Result<Val
             }
             value.abs()
         }
-        _ => return Err(Machine::error(span, format!("unknown function {name}"))),
+        _ => {
+            return Err(Machine::error_code(
+                DiagnosticCode::UnknownRoutine,
+                span,
+                format!("unknown function {name}"),
+            ));
+        }
     };
     numeric_result(result, span)
+}
+
+fn compare_integer_real(integer: i64, real: f64) -> Option<std::cmp::Ordering> {
+    use std::cmp::Ordering;
+    if !real.is_finite() {
+        return (integer as f64).partial_cmp(&real);
+    }
+    let ordering = (integer as i128).cmp(&(real as i128));
+    if ordering != Ordering::Equal {
+        return Some(ordering);
+    }
+    Some(if real.fract() > 0.0 {
+        Ordering::Less
+    } else if real.fract() < 0.0 {
+        Ordering::Greater
+    } else {
+        Ordering::Equal
+    })
 }
 
 pub(super) fn compare(
@@ -100,15 +131,15 @@ pub(super) fn compare(
         (Value::Real(left), Value::Real(right)) => left
             .partial_cmp(right)
             .ok_or_else(|| Machine::error(span, "cannot compare a non-finite real number")),
-        (Value::Integer(left), Value::Real(right)) => (*left as f64)
-            .partial_cmp(right)
+        (Value::Integer(left), Value::Real(right)) => compare_integer_real(*left, *right)
             .ok_or_else(|| Machine::error(span, "cannot compare a non-finite real number")),
-        (Value::Real(left), Value::Integer(right)) => left
-            .partial_cmp(&(*right as f64))
+        (Value::Real(left), Value::Integer(right)) => compare_integer_real(*right, *left)
+            .map(|ordering| ordering.reverse())
             .ok_or_else(|| Machine::error(span, "cannot compare a non-finite real number")),
         (Value::Character(left), Value::Character(right)) => Ok(left.chars().cmp(right.chars())),
         (Value::Logical(left), Value::Logical(right)) => Ok(left.cmp(right)),
-        _ => Err(Machine::error(
+        _ => Err(Machine::error_code(
+            DiagnosticCode::TypeMismatch,
             span,
             "comparison requires values of compatible types",
         )),
@@ -128,7 +159,8 @@ pub(super) fn binary(
             && matches!(right, Value::Logical(_))
             && !["=", "<>"].contains(&operator)
         {
-            return Err(Machine::error(
+            return Err(Machine::error_code(
+                DiagnosticCode::TypeMismatch,
                 span,
                 "logical values support only equality and inequality comparisons",
             ));
@@ -148,7 +180,8 @@ pub(super) fn binary(
 
     if operator == "ΚΑΙ" || operator == "Ή" {
         let (Value::Logical(left), Value::Logical(right)) = (left, right) else {
-            return Err(Machine::error(
+            return Err(Machine::error_code(
+                DiagnosticCode::TypeMismatch,
                 span,
                 "logical operators require logical values",
             ));
@@ -173,14 +206,16 @@ pub(super) fn binary(
             .checked_mul(right)
             .map(Value::Integer)
             .ok_or_else(|| Machine::error(span, "integer multiplication overflowed")),
-        ("DIV", Value::Integer(left), Value::Integer(right)) => left
-            .checked_div(right)
-            .map(Value::Integer)
-            .ok_or_else(|| Machine::error(span, "invalid integer division")),
-        ("MOD", Value::Integer(left), Value::Integer(right)) => left
-            .checked_rem(right)
-            .map(Value::Integer)
-            .ok_or_else(|| Machine::error(span, "invalid integer remainder")),
+        ("DIV", Value::Integer(left), Value::Integer(right)) => {
+            left.checked_div(right).map(Value::Integer).ok_or_else(|| {
+                Machine::error_code(DiagnosticCode::Division, span, "invalid integer division")
+            })
+        }
+        ("MOD", Value::Integer(left), Value::Integer(right)) => {
+            left.checked_rem(right).map(Value::Integer).ok_or_else(|| {
+                Machine::error_code(DiagnosticCode::Division, span, "invalid integer remainder")
+            })
+        }
         ("^", Value::Integer(left), Value::Integer(right))
             if (0..=u32::MAX as i64).contains(&right) =>
         {
@@ -196,13 +231,20 @@ pub(super) fn binary(
                 "-" => left - right,
                 "*" => left * right,
                 "/" if right != 0.0 => left / right,
-                "/" => return Err(Machine::error(span, "division by zero")),
+                "/" => {
+                    return Err(Machine::error_code(
+                        DiagnosticCode::Division,
+                        span,
+                        "division by zero",
+                    ));
+                }
                 "^" => left.powf(right),
                 _ => unreachable!(),
             };
             numeric_result(result, span)
         }
-        _ => Err(Machine::error(
+        _ => Err(Machine::error_code(
+            DiagnosticCode::TypeMismatch,
             span,
             format!("operator {operator} does not accept these values"),
         )),

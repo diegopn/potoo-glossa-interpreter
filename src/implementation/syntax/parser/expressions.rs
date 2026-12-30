@@ -1,12 +1,51 @@
 use super::*;
 
+const MAX_EXPRESSION_DEPTH: usize = 48;
+const MAX_EXPRESSION_PARSER_DEPTH: usize = 16;
+
+fn expression_depth_exceeds(root: &Expression) -> bool {
+    let mut pending = vec![(root, 1)];
+    while let Some((expression, depth)) = pending.pop() {
+        if depth > MAX_EXPRESSION_DEPTH {
+            return true;
+        }
+        match expression {
+            Expression::Index(_, arguments, _) | Expression::Call(_, arguments, _) => {
+                pending.extend(arguments.iter().map(|argument| (argument, depth + 1)));
+            }
+            Expression::Unary { value, .. } => pending.push((value, depth + 1)),
+            Expression::Binary { left, right, .. } => {
+                pending.push((left, depth + 1));
+                pending.push((right, depth + 1));
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 impl Parser {
+    fn checked_expression(&self, expression: Expression) -> Result<Expression, Vec<Diagnostic>> {
+        if expression_depth_exceeds(&expression) {
+            Err(vec![Diagnostic {
+                code: crate::DiagnosticCode::ExpectedSyntax,
+                kind: crate::DiagnosticKind::Syntax,
+                span: expression.span(),
+                message: "expression nesting exceeds the 48-level limit".to_owned(),
+            }])
+        } else {
+            Ok(expression)
+        }
+    }
+
     pub(super) fn expression(
         &mut self,
         minimum_precedence: u8,
     ) -> Result<Expression, Vec<Diagnostic>> {
-        if self.expression_depth >= 256 {
-            return self.diagnostic("expression nesting exceeds the 256-level parser limit");
+        if self.expression_depth >= MAX_EXPRESSION_PARSER_DEPTH {
+            return self.diagnostic(format!(
+                "expression parser nesting exceeds the {MAX_EXPRESSION_PARSER_DEPTH}-level limit"
+            ));
         }
         self.expression_depth += 1;
         let result = self.expression_inner(minimum_precedence);
@@ -41,15 +80,29 @@ impl Parser {
             } else {
                 precedence + 1
             };
+            if self.symbol_is("+") || self.symbol_is("-") {
+                return self.diagnostic(
+                    "parenthesize a signed operand after a binary operator, for example 3 + (-2)",
+                );
+            }
             let right = self.expression(next_minimum)?;
-            left = Expression::Binary {
+            left = self.checked_expression(Expression::Binary {
                 operator,
                 left: Box::new(left),
                 right: Box::new(right),
                 span,
-            };
+            })?;
         }
-        Ok(left)
+        self.checked_expression(left)
+    }
+
+    pub(super) fn comma_decimal_fraction_follows(&self) -> bool {
+        self.comma_decimal
+            && self.tokens.get(self.index + 1).is_some_and(|next| {
+                matches!(&next.kind, TokenKind::Symbol(symbol) if symbol == ",")
+                    && next.span.line == self.current().span.line
+                    && next.span.column == self.current().span.column + 19
+            })
     }
 
     fn binary_operator(&self) -> Option<(String, u8, bool)> {
@@ -97,6 +150,13 @@ impl Parser {
                 })
             }
             TokenKind::Symbol(symbol) if symbol == "-" || symbol == "+" => {
+                if symbol == "-"
+                    && matches!(&self.current().kind, TokenKind::Number(number) if number == "9223372036854775808")
+                    && !self.comma_decimal_fraction_follows()
+                {
+                    self.advance();
+                    return Ok(Expression::Literal(Value::Integer(i64::MIN), token.span));
+                }
                 let value = self.expression(6)?;
                 Ok(Expression::Unary {
                     operator: symbol,
@@ -127,6 +187,8 @@ impl Parser {
                 }
             }
             _ => Err(vec![Diagnostic {
+                code: crate::DiagnosticCode::ExpectedExpression,
+                kind: crate::DiagnosticKind::Syntax,
                 span: token.span,
                 message: "expected an expression".to_owned(),
             }]),
