@@ -3,7 +3,8 @@ use super::*;
 
 pub(super) fn parse_input(raw: &str, ty: Type, span: Span) -> Result<Value, RunError> {
     let invalid = || {
-        Machine::error(
+        Machine::error_code(
+            DiagnosticCode::TypeMismatch,
             span,
             format!("cannot read {raw:?} as {}", type_name_for(ty)),
         )

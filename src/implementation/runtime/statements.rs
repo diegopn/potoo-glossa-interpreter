@@ -243,7 +243,11 @@ impl<'a> Machine<'a> {
                 let number = |value, location| match value {
                     Value::Integer(n) => Ok(Value::Real(n as f64)),
                     Value::Real(n) if n.is_finite() => Ok(Value::Real(n)),
-                    _ => Err(Self::error(location, "numeric loop bounds required")),
+                    _ => Err(Self::error_code(
+                        DiagnosticCode::TypeMismatch,
+                        location,
+                        "numeric loop bounds required",
+                    )),
                 };
                 (
                     number(start_value, start.span())?,
@@ -252,7 +256,8 @@ impl<'a> Machine<'a> {
                 )
             }
             _ => {
-                return Err(Self::error(
+                return Err(Self::error_code(
+                    DiagnosticCode::TypeMismatch,
                     span,
                     "the ΓΙΑ control variable must be numeric",
                 ));
@@ -267,7 +272,11 @@ impl<'a> Machine<'a> {
             span,
         )?;
         if negative.is_eq() {
-            return Err(Self::error(span, "a counted-loop step cannot be zero"));
+            return Err(Self::error_code(
+                DiagnosticCode::LoopStep,
+                span,
+                "a counted-loop step cannot be zero",
+            ));
         }
         self.assign(&target, current.clone(), host)?;
         let mut first = true;
@@ -310,12 +319,14 @@ impl<'a> Machine<'a> {
         if let Some(cell) = self.cells.get(&target.name) {
             Ok(cell.ty)
         } else if self.contains_constant(&target.name) {
-            Err(Self::error(
+            Err(Self::error_code(
+                DiagnosticCode::TypeMismatch,
                 target.span,
                 format!("constant {} cannot be assigned", target.name),
             ))
         } else {
-            Err(Self::error(
+            Err(Self::error_code(
+                DiagnosticCode::UnknownVariable,
                 target.span,
                 format!("unknown variable {}", target.name),
             ))
@@ -331,10 +342,13 @@ impl<'a> Machine<'a> {
         for expression in expressions {
             let value = self.expression(expression, host)?;
             let index = self.integer(value, expression.span())?;
-            indexes.push(
-                usize::try_from(index)
-                    .map_err(|_| Self::error(expression.span(), "array index must be positive"))?,
-            );
+            indexes.push(usize::try_from(index).map_err(|_| {
+                Self::error_code(
+                    DiagnosticCode::ArrayIndex,
+                    expression.span(),
+                    "array index must be positive",
+                )
+            })?);
         }
         Ok(indexes)
     }
@@ -363,18 +377,23 @@ impl<'a> Machine<'a> {
             ));
         }
         if self.contains_constant(name) {
-            return Err(Self::error(
+            return Err(Self::error_code(
+                DiagnosticCode::TypeMismatch,
                 span,
                 format!("constant {name} cannot be assigned"),
             ));
         }
-        let cell = self
-            .cells
-            .get_mut(name)
-            .ok_or_else(|| Self::error(span, format!("unknown variable {name}")))?;
+        let cell = self.cells.get_mut(name).ok_or_else(|| {
+            Self::error_code(
+                DiagnosticCode::UnknownVariable,
+                span,
+                format!("unknown variable {name}"),
+            )
+        })?;
         let offset = cell.offset(indexes, span).map_err(RunError::Runtime)?;
         if !matches_type(cell.ty, &value) {
-            return Err(Self::error(
+            return Err(Self::error_code(
+                DiagnosticCode::TypeMismatch,
                 span,
                 format!(
                     "value of type {} cannot be assigned to {}",
@@ -393,23 +412,29 @@ impl<'a> Machine<'a> {
         value: Cell,
     ) -> Result<(), RunError> {
         if !target.whole_array || !target.indexes.is_empty() {
-            return Err(Self::error(
+            return Err(Self::error_code(
+                DiagnosticCode::Arguments,
                 target.span,
                 "array output requires an array variable",
             ));
         }
         if self.contains_constant(&target.name) {
-            return Err(Self::error(
+            return Err(Self::error_code(
+                DiagnosticCode::TypeMismatch,
                 target.span,
                 format!("constant {} cannot be assigned", target.name),
             ));
         }
-        let cell = self
-            .cells
-            .get_mut(&target.name)
-            .ok_or_else(|| Self::error(target.span, format!("unknown array {}", target.name)))?;
+        let cell = self.cells.get_mut(&target.name).ok_or_else(|| {
+            Self::error_code(
+                DiagnosticCode::UnknownVariable,
+                target.span,
+                format!("unknown array {}", target.name),
+            )
+        })?;
         if cell.ty != value.ty || cell.dimensions != value.dimensions {
-            return Err(Self::error(
+            return Err(Self::error_code(
+                DiagnosticCode::Arguments,
                 target.span,
                 "returned array type or dimensions do not match the actual argument",
             ));
@@ -426,16 +451,21 @@ impl<'a> Machine<'a> {
     ) -> Result<Value, RunError> {
         if let Some(cell) = self.cells.get(name) {
             let offset = cell.offset(indexes, span).map_err(RunError::Runtime)?;
-            return cell.values[offset]
-                .clone()
-                .ok_or_else(|| Self::error(span, format!("variable {name} is uninitialized")));
+            return cell.values[offset].clone().ok_or_else(|| {
+                Self::error_code(
+                    DiagnosticCode::Uninitialized,
+                    span,
+                    format!("variable {name} is uninitialized"),
+                )
+            });
         }
         if indexes.is_empty() {
             if let Some(value) = self.constant(name) {
                 return Ok(value.clone());
             }
         }
-        Err(Self::error(
+        Err(Self::error_code(
+            DiagnosticCode::UnknownVariable,
             span,
             format!("unknown variable or constant {name}"),
         ))

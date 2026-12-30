@@ -1,5 +1,5 @@
 use potoo_glossa_interpreter::{
-    DebugAction, DebugEvent, Debugger, Host, RunError, Value, execute_debug, parse, run,
+    DebugAction, DebugEvent, Debugger, Host, RunError, Value, check, execute_debug, parse, run,
 };
 use std::io;
 
@@ -117,4 +117,40 @@ F <- v[1]
     let mut host = Effects::default();
     run(source, &mut host).unwrap();
     assert_eq!(host.writes, [vec![Value::Integer(5), Value::Real(0.5)]]);
+}
+
+#[test]
+fn public_check_reports_the_same_error_as_execution_without_running() {
+    let source =
+        "ΠΡΟΓΡΑΜΜΑ P\nΑΡΧΗ\nΓΡΑΨΕ 1\nΑΝ ΨΕΥΔΗΣ ΤΟΤΕ\nΓΡΑΨΕ missing\nΤΕΛΟΣ_ΑΝ\nΤΕΛΟΣ_ΠΡΟΓΡΑΜΜΑΤΟΣ";
+    let program = parse(source).unwrap();
+    let checked = check(&program).unwrap_err();
+    let mut host = Effects::default();
+    let RunError::Runtime(executed) = run(source, &mut host).unwrap_err() else {
+        panic!("expected semantic diagnostic");
+    };
+    assert_eq!(checked.span, executed.span);
+    assert_eq!(checked.message, executed.message);
+    assert!(host.writes.is_empty());
+    assert_eq!(host.reads, 0);
+}
+
+#[test]
+fn public_check_does_not_evaluate_expressions_or_allocate_declared_arrays() {
+    let source =
+        "ΠΡΟΓΡΑΜΜΑ P\nΜΕΤΑΒΛΗΤΕΣ\nΑΚΕΡΑΙΕΣ: a[1000001], x\nΑΡΧΗ\nx <- 1 DIV 0\nΤΕΛΟΣ_ΠΡΟΓΡΑΜΜΑΤΟΣ";
+    let program = parse(source).unwrap();
+    check(&program).unwrap();
+}
+
+#[test]
+fn constants_declared_in_main_are_not_visible_in_routines() {
+    let source = "ΠΡΟΓΡΑΜΜΑ P\nΣΤΑΘΕΡΕΣ\nN = 2\nΑΡΧΗ\nΓΡΑΨΕ 1\nΤΕΛΟΣ_ΠΡΟΓΡΑΜΜΑΤΟΣ\nΣΥΝΑΡΤΗΣΗ F: ΑΚΕΡΑΙΑ\nΑΡΧΗ\nF <- N\nΤΕΛΟΣ_ΣΥΝΑΡΤΗΣΗΣ";
+    let program = parse(source).unwrap();
+    let error = check(&program).expect_err("main constants are local to the main program");
+    assert!(
+        error.message.contains("unknown variable or constant N"),
+        "{error}"
+    );
+    assert_eq!(error.span.line, 9);
 }

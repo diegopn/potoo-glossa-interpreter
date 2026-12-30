@@ -19,7 +19,8 @@ impl<'a> Machine<'a> {
                 {
                     self.call_function(name, &[], *span, host)
                 } else {
-                    Err(Self::error(
+                    Err(Self::error_code(
+                        DiagnosticCode::UnknownVariable,
                         *span,
                         format!("unknown variable or constant {name}"),
                     ))
@@ -48,7 +49,11 @@ impl<'a> Machine<'a> {
                     "ΟΧΙ" => Ok(Value::Logical(!self.logical(value, *span)?)),
                     "+" => match value {
                         Value::Integer(_) | Value::Real(_) => Ok(value),
-                        _ => Err(Self::error(*span, "unary + requires a numeric value")),
+                        _ => Err(Self::error_code(
+                            DiagnosticCode::TypeMismatch,
+                            *span,
+                            "unary + requires a numeric value",
+                        )),
                     },
                     "-" => match value {
                         Value::Integer(value) => value
@@ -56,7 +61,11 @@ impl<'a> Machine<'a> {
                             .map(Value::Integer)
                             .ok_or_else(|| Self::error(*span, "integer negation overflowed")),
                         Value::Real(value) => Ok(Value::Real(-value)),
-                        _ => Err(Self::error(*span, "unary - requires a numeric value")),
+                        _ => Err(Self::error_code(
+                            DiagnosticCode::TypeMismatch,
+                            *span,
+                            "unary - requires a numeric value",
+                        )),
                     },
                     _ => Err(Self::error(*span, "unknown unary operator")),
                 }
@@ -70,7 +79,8 @@ impl<'a> Machine<'a> {
                 let left_value = self.expression(left, host)?;
                 if (operator == "ΚΑΙ" || operator == "Ή") && !self.is_logical_expression(right)
                 {
-                    return Err(Self::error(
+                    return Err(Self::error_code(
+                        DiagnosticCode::TypeMismatch,
                         *span,
                         "logical operators require logical values",
                     ));
@@ -128,14 +138,22 @@ impl<'a> Machine<'a> {
     pub(super) fn logical(&self, value: Value, span: Span) -> Result<bool, RunError> {
         match value {
             Value::Logical(value) => Ok(value),
-            _ => Err(Self::error(span, "condition must have logical type")),
+            _ => Err(Self::error_code(
+                DiagnosticCode::TypeMismatch,
+                span,
+                "condition must have logical type",
+            )),
         }
     }
 
     pub(super) fn integer(&self, value: Value, span: Span) -> Result<i64, RunError> {
         match value {
             Value::Integer(value) => Ok(value),
-            _ => Err(Self::error(span, "integer value required")),
+            _ => Err(Self::error_code(
+                DiagnosticCode::TypeMismatch,
+                span,
+                "integer value required",
+            )),
         }
     }
 }

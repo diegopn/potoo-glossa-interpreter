@@ -9,13 +9,19 @@ impl<'a> Machine<'a> {
         span: Span,
         host: &mut impl Host,
     ) -> Result<(), RunError> {
-        let routine = self
-            .routines
-            .get(name)
-            .cloned()
-            .ok_or_else(|| Self::error(span, format!("unknown procedure {name}")))?;
+        let routine = self.routines.get(name).cloned().ok_or_else(|| {
+            Self::error_code(
+                DiagnosticCode::UnknownRoutine,
+                span,
+                format!("unknown procedure {name}"),
+            )
+        })?;
         if routine.kind != RoutineKind::Procedure {
-            return Err(Self::error(span, format!("{name} is not a procedure")));
+            return Err(Self::error_code(
+                DiagnosticCode::UnknownRoutine,
+                span,
+                format!("{name} is not a procedure"),
+            ));
         }
         let arguments = self.evaluate_arguments(expressions, true, host)?;
         if arguments
@@ -23,7 +29,8 @@ impl<'a> Machine<'a> {
             .filter_map(|argument| argument.output.as_ref())
             .any(|target| self.active_counters.iter().any(|name| name == &target.name))
         {
-            return Err(Self::error(
+            return Err(Self::error_code(
+                DiagnosticCode::Arguments,
                 span,
                 "a counted-loop variable cannot be passed as procedure output",
             ));
@@ -38,13 +45,19 @@ impl<'a> Machine<'a> {
         span: Span,
         host: &mut impl Host,
     ) -> Result<Value, RunError> {
-        let routine = self
-            .routines
-            .get(name)
-            .cloned()
-            .ok_or_else(|| Self::error(span, format!("unknown function {name}")))?;
+        let routine = self.routines.get(name).cloned().ok_or_else(|| {
+            Self::error_code(
+                DiagnosticCode::UnknownRoutine,
+                span,
+                format!("unknown function {name}"),
+            )
+        })?;
         if !matches!(routine.kind, RoutineKind::Function(_)) {
-            return Err(Self::error(span, format!("{name} is not a function")));
+            return Err(Self::error_code(
+                DiagnosticCode::UnknownRoutine,
+                span,
+                format!("{name} is not a function"),
+            ));
         }
         self.invoke(&routine, &arguments, span, host)?
             .ok_or_else(|| Self::error(span, format!("function {name} returned no value")))
@@ -113,7 +126,11 @@ impl<'a> Machine<'a> {
                         let indexes = self.indexes(indexes, host)?;
                         let value = if allow_uninitialized_output {
                             let cell = self.cells.get(name).ok_or_else(|| {
-                                Self::error(*span, format!("unknown variable {name}"))
+                                Self::error_code(
+                                    DiagnosticCode::UnknownVariable,
+                                    *span,
+                                    format!("unknown variable {name}"),
+                                )
                             })?;
                             let offset = cell.offset(&indexes, *span).map_err(RunError::Runtime)?;
                             cell.values[offset].clone()
@@ -155,7 +172,8 @@ impl<'a> Machine<'a> {
             return Err(Self::error(span, "subprogram call depth exceeds 256"));
         }
         if arguments.len() != routine.parameters.len() {
-            return Err(Self::error(
+            return Err(Self::error_code(
+                DiagnosticCode::Arguments,
                 span,
                 format!(
                     "{} expects {} argument(s), received {}",
@@ -175,7 +193,8 @@ impl<'a> Machine<'a> {
         let mut frame_cells = 0usize;
         for declaration in &routine.declarations {
             if frame.contains_key(&declaration.name) {
-                return Err(Self::error(
+                return Err(Self::error_code(
+                    DiagnosticCode::DuplicateDeclaration,
                     declaration.span,
                     format!("duplicate declaration {}", declaration.name),
                 ));
@@ -205,7 +224,11 @@ impl<'a> Machine<'a> {
 
         for (parameter, argument) in routine.parameters.iter().zip(arguments) {
             let cell = frame.get_mut(parameter).ok_or_else(|| {
-                Self::error(span, format!("parameter {parameter} is not declared"))
+                Self::error_code(
+                    DiagnosticCode::ParameterDeclaration,
+                    span,
+                    format!("parameter {parameter} is not declared"),
+                )
             })?;
             match (
                 &cell.dimensions.is_empty(),
@@ -228,7 +251,8 @@ impl<'a> Machine<'a> {
                     cell.values.clone_from(&array.values);
                 }
                 (true, Some(value), None) => {
-                    return Err(Self::error(
+                    return Err(Self::error_code(
+                        DiagnosticCode::Arguments,
                         span,
                         format!(
                             "argument for {parameter} has type {}, expected {}",
@@ -238,7 +262,8 @@ impl<'a> Machine<'a> {
                     ));
                 }
                 (false, None, Some(array)) => {
-                    return Err(Self::error(
+                    return Err(Self::error_code(
+                        DiagnosticCode::Arguments,
                         span,
                         format!(
                             "array argument for {parameter} has type or dimensions incompatible with its declaration ({} elements, {} expected)",
@@ -248,7 +273,8 @@ impl<'a> Machine<'a> {
                     ));
                 }
                 _ => {
-                    return Err(Self::error(
+                    return Err(Self::error_code(
+                        DiagnosticCode::Arguments,
                         span,
                         format!("argument shape does not match parameter {parameter}"),
                     ));
@@ -259,7 +285,8 @@ impl<'a> Machine<'a> {
         let mut active_constants = HashMap::with_capacity(routine.constants.len());
         for constant in &routine.constants {
             if frame.contains_key(&constant.name) || active_constants.contains_key(&constant.name) {
-                return Err(Self::error(
+                return Err(Self::error_code(
+                    DiagnosticCode::DuplicateDeclaration,
                     constant.span,
                     format!("duplicate or conflicting constant {}", constant.name),
                 ));
@@ -295,7 +322,8 @@ impl<'a> Machine<'a> {
                             previous_cells,
                             previous_constants,
                             frame_cells + snapshot_cells,
-                            Err(Self::error(
+                            Err(Self::error_code(
+                                DiagnosticCode::Uninitialized,
                                 span,
                                 format!("function {} did not assign its result", routine.name),
                             )),
