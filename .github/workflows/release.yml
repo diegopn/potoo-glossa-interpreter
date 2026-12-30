@@ -29,10 +29,6 @@ jobs:
             target: x86_64-unknown-linux-gnu
           - runner: windows-2025
             target: x86_64-pc-windows-msvc
-          - runner: macos-15-intel
-            target: x86_64-apple-darwin
-          - runner: macos-15
-            target: aarch64-apple-darwin
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -103,7 +99,7 @@ jobs:
           tag="${GITHUB_REF_NAME}"
           cd release-assets
           archives=()
-          for target in x86_64-unknown-linux-gnu x86_64-pc-windows-msvc x86_64-apple-darwin aarch64-apple-darwin; do
+          for target in x86_64-unknown-linux-gnu x86_64-pc-windows-msvc; do
             case "$target" in
               *windows*) extension=zip ;;
               *) extension=tar.gz ;;
@@ -119,7 +115,7 @@ jobs:
             archives+=("$archive")
           done
           sha256sum "${archives[@]}" > SHA256SUMS
-          notes="Native CLI release $tag for Glossa Interpreter. Archives are available for Linux x86_64, Windows x86_64, Intel macOS x86_64, and Apple silicon macOS arm64. Each archive includes the executable and LICENSE. See https://github.com/${GITHUB_REPOSITORY}/blob/${tag}/README.md for usage. Verify archive provenance and checksums before installation."
+          notes="Native CLI release $tag for Glossa Interpreter. Archives are available for Linux x86_64, Windows x86_64. Each archive includes the executable and LICENSE. See https://github.com/${GITHUB_REPOSITORY}/blob/${tag}/README.md for usage. Verify archive provenance and checksums before installation."
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$tag" "${archives[@]}" SHA256SUMS \
               --repo "$GITHUB_REPOSITORY" \
