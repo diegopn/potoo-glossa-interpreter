@@ -4,8 +4,42 @@ pub struct Span {
     pub column: usize,
 }
 
+/// The stage at which a source diagnostic was produced.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiagnosticKind {
+    Lexical,
+    Syntax,
+}
+
+/// Semantic category of a diagnostic, independent of its display message.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DiagnosticCode {
+    #[default]
+    Other,
+    ExpectedExpression,
+    InvalidIdentifier,
+    ConstantLiteral,
+    ArrayDimensions,
+    DeclarationType,
+    FunctionResultType,
+    ParameterDeclaration,
+    DuplicateDeclaration,
+    UnknownVariable,
+    Uninitialized,
+    ArrayIndex,
+    Division,
+    Arguments,
+    TypeMismatch,
+    UnterminatedLiteral,
+    ExpectedSyntax,
+    LoopStep,
+    UnknownRoutine,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Diagnostic {
+    pub code: DiagnosticCode,
+    pub kind: DiagnosticKind,
     pub span: Span,
     pub message: String,
 }
@@ -81,6 +115,7 @@ enum RoutineKind {
 struct Routine {
     name: String,
     kind: RoutineKind,
+    editor_result_unknown: bool,
     parameters: Vec<String>,
     constants: Vec<Constant>,
     declarations: Vec<Declaration>,
@@ -198,4 +233,124 @@ enum TokenKind {
 struct Token {
     kind: TokenKind,
     span: Span,
+}
+
+/// A declaration as presented to an editor.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EditorSymbol {
+    pub name: String,
+    pub ty: Type,
+    pub dimensions: Vec<Option<usize>>,
+    pub constant: Option<Value>,
+    pub span: Span,
+}
+
+/// A subprogram and its declared parameters.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EditorRoutine {
+    pub name: String,
+    pub is_function: bool,
+    pub result: Option<Type>,
+    pub parameters: Vec<String>,
+    pub span: Span,
+}
+
+/// Declarations visible in the main program or a subprogram.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EditorScope {
+    pub routine: Option<EditorRoutine>,
+    pub symbols: Vec<EditorSymbol>,
+}
+
+impl Program {
+    /// Returns declarations in the scope containing the given one-based line.
+    pub fn editor_scope(&self, line: usize) -> EditorScope {
+        fn symbols(constants: &[Constant], declarations: &[Declaration]) -> Vec<EditorSymbol> {
+            let mut symbols = constants
+                .iter()
+                .map(|constant| EditorSymbol {
+                    name: constant.name.clone(),
+                    ty: match constant.value {
+                        Value::Integer(_) => Type::Integer,
+                        Value::Real(_) => Type::Real,
+                        Value::Character(_) => Type::Character,
+                        Value::Logical(_) => Type::Logical,
+                    },
+                    dimensions: Vec::new(),
+                    constant: Some(constant.value.clone()),
+                    span: constant.span,
+                })
+                .chain(declarations.iter().map(|declaration| {
+                    EditorSymbol {
+                        name: declaration.name.clone(),
+                        ty: declaration.ty,
+                        dimensions: declaration
+                            .dimensions
+                            .iter()
+                            .map(|&size| (size > 0).then_some(size))
+                            .collect(),
+                        constant: None,
+                        span: declaration.span,
+                    }
+                }))
+                .collect::<Vec<_>>();
+            symbols.sort_by_key(|symbol| (symbol.span.line, symbol.span.column));
+            symbols
+        }
+        let routine = self
+            .routines
+            .values()
+            .filter(|routine| routine.span.line <= line)
+            .max_by_key(|routine| (routine.span.line, routine.span.column));
+        if let Some(routine) = routine {
+            EditorScope {
+                routine: Some(Self::editor_routine(routine)),
+                symbols: symbols(&routine.constants, &routine.declarations),
+            }
+        } else {
+            EditorScope {
+                routine: None,
+                symbols: symbols(&self.constants, &self.declarations),
+            }
+        }
+    }
+
+    /// Lists subprograms in source order.
+    pub fn editor_routines(&self) -> Vec<EditorRoutine> {
+        let mut routines = self
+            .routines
+            .values()
+            .map(|routine| Self::editor_routine(routine))
+            .collect::<Vec<_>>();
+        routines.sort_by_key(|routine| (routine.span.line, routine.span.column));
+        routines
+    }
+
+    fn editor_routine(routine: &Routine) -> EditorRoutine {
+        EditorRoutine {
+            name: routine.name.clone(),
+            is_function: matches!(routine.kind, RoutineKind::Function(_)),
+            result: match routine.kind {
+                RoutineKind::Procedure => None,
+                RoutineKind::Function(_) if routine.editor_result_unknown => None,
+                RoutineKind::Function(ty) => Some(ty),
+            },
+            parameters: routine.parameters.clone(),
+            span: routine.span,
+        }
+    }
+}
+
+/// A recovered editor view. It does not expose an executable program.
+#[derive(Clone, Debug)]
+pub struct EditorProgram(Program);
+
+impl EditorProgram {
+    pub fn editor_scope(&self, line: usize) -> EditorScope {
+        self.0.editor_scope(line)
+    }
+
+    pub fn editor_routines(&self) -> Vec<EditorRoutine> {
+        self.0.editor_routines()
+    }
 }

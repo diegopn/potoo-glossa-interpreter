@@ -28,6 +28,8 @@ impl Parser {
     fn checked_expression(&self, expression: Expression) -> Result<Expression, Vec<Diagnostic>> {
         if expression_depth_exceeds(&expression) {
             Err(vec![Diagnostic {
+                code: crate::DiagnosticCode::ExpectedSyntax,
+                kind: crate::DiagnosticKind::Syntax,
                 span: expression.span(),
                 message: "expression nesting exceeds the 48-level limit".to_owned(),
             }])
@@ -78,6 +80,11 @@ impl Parser {
             } else {
                 precedence + 1
             };
+            if self.symbol_is("+") || self.symbol_is("-") {
+                return self.diagnostic(
+                    "parenthesize a signed operand after a binary operator, for example 3 + (-2)",
+                );
+            }
             let right = self.expression(next_minimum)?;
             left = self.checked_expression(Expression::Binary {
                 operator,
@@ -180,6 +187,8 @@ impl Parser {
                 }
             }
             _ => Err(vec![Diagnostic {
+                code: crate::DiagnosticCode::ExpectedExpression,
+                kind: crate::DiagnosticKind::Syntax,
                 span: token.span,
                 message: "expected an expression".to_owned(),
             }]),

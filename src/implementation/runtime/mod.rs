@@ -58,6 +58,7 @@ pub trait Debugger {
 
 #[derive(Debug)]
 pub struct RuntimeError {
+    pub code: DiagnosticCode,
     pub span: Span,
     pub message: String,
 }
@@ -104,6 +105,12 @@ impl std::error::Error for RunError {}
 pub fn run(source: &str, host: &mut impl Host) -> Result<(), RunError> {
     let program = parse(source).map_err(RunError::Parse)?;
     execute(&program, host)
+}
+
+/// Validates declarations, names, types and subprogram calls without executing the program.
+/// Value-dependent errors are reported during execution.
+pub fn check(program: &Program) -> Result<(), RuntimeError> {
+    semantic::check(program).map_err(|error| *error)
 }
 
 pub fn execute(program: &Program, host: &mut impl Host) -> Result<(), RunError> {
@@ -154,11 +161,13 @@ impl Cell {
             .iter()
             .try_fold(1usize, |total, dimension| total.checked_mul(*dimension))
             .ok_or_else(|| RuntimeError {
+                code: DiagnosticCode::Other,
                 span: declaration.span,
                 message: "array size exceeds addressable memory".to_owned(),
             })?;
         if count > 1_000_000 {
             return Err(RuntimeError {
+                code: DiagnosticCode::Other,
                 span: declaration.span,
                 message: "array exceeds the interpreter's one-million-cell limit".to_owned(),
             });
@@ -169,6 +178,7 @@ impl Cell {
     fn new(declaration: &Declaration, count: usize) -> Result<Self, RuntimeError> {
         let mut values = Vec::new();
         values.try_reserve_exact(count).map_err(|_| RuntimeError {
+            code: DiagnosticCode::Other,
             span: declaration.span,
             message: "cannot allocate variable cells".to_owned(),
         })?;
@@ -186,12 +196,14 @@ impl Cell {
                 return Ok(0);
             }
             return Err(RuntimeError {
+                code: DiagnosticCode::ArrayIndex,
                 span,
                 message: "a scalar variable cannot be indexed".to_owned(),
             });
         }
         if indexes.len() != self.dimensions.len() {
             return Err(RuntimeError {
+                code: DiagnosticCode::ArrayIndex,
                 span,
                 message: format!(
                     "expected {} array index(es), received {}",
@@ -204,6 +216,7 @@ impl Cell {
         for (index, dimension) in indexes.iter().zip(&self.dimensions) {
             if *index == 0 || *index > *dimension {
                 return Err(RuntimeError {
+                    code: DiagnosticCode::ArrayIndex,
                     span,
                     message: format!("array index {index} is outside 1..={dimension}"),
                 });
@@ -212,6 +225,7 @@ impl Cell {
                 .checked_mul(*dimension)
                 .and_then(|value| value.checked_add(index - 1))
                 .ok_or_else(|| RuntimeError {
+                    code: DiagnosticCode::ArrayIndex,
                     span,
                     message: "array index calculation overflowed".to_owned(),
                 })?;
@@ -244,11 +258,9 @@ mod semantic;
 mod statements;
 mod value_ops;
 
-pub(super) use value_ops::is_builtin;
-
 impl<'a> Machine<'a> {
     fn new(program: &'a Program) -> Result<Self, RunError> {
-        semantic::check(program).map_err(RunError::Runtime)?;
+        check(program).map_err(RunError::Runtime)?;
         let mut cells = HashMap::with_capacity(program.declarations.len());
         let mut count = 0usize;
         let mut constants = HashMap::with_capacity(program.constants.len());
@@ -258,6 +270,7 @@ impl<'a> Machine<'a> {
                 .is_some()
             {
                 return Err(RunError::Runtime(RuntimeError {
+                    code: DiagnosticCode::DuplicateDeclaration,
                     span: constant.span,
                     message: format!("duplicate constant {}", constant.name),
                 }));
@@ -266,6 +279,7 @@ impl<'a> Machine<'a> {
         for declaration in &program.declarations {
             if cells.contains_key(&declaration.name) || constants.contains_key(&declaration.name) {
                 return Err(RunError::Runtime(RuntimeError {
+                    code: DiagnosticCode::DuplicateDeclaration,
                     span: declaration.span,
                     message: format!("duplicate or conflicting declaration {}", declaration.name),
                 }));
@@ -274,6 +288,7 @@ impl<'a> Machine<'a> {
             count = count.saturating_add(size);
             if count > 1_000_000 {
                 return Err(RunError::Runtime(RuntimeError {
+                    code: DiagnosticCode::Other,
                     span: declaration.span,
                     message: "program exceeds the interpreter's one-million-cell limit".to_owned(),
                 }));
@@ -297,7 +312,12 @@ impl<'a> Machine<'a> {
     }
 
     fn error(span: Span, message: impl Into<String>) -> RunError {
+        Self::error_code(DiagnosticCode::Other, span, message)
+    }
+
+    fn error_code(code: DiagnosticCode, span: Span, message: impl Into<String>) -> RunError {
         RunError::Runtime(RuntimeError {
+            code,
             span,
             message: message.into(),
         })

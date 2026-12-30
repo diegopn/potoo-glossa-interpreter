@@ -1,7 +1,7 @@
 use super::value_ops::{is_builtin, type_name_for};
 use super::*;
 
-type Checked<T> = Result<T, RuntimeError>;
+type Checked<T> = Result<T, Box<RuntimeError>>;
 
 #[derive(Clone, Copy)]
 enum Symbol<'a> {
@@ -46,11 +46,12 @@ fn value_type(value: &Value) -> Type {
     }
 }
 
-fn error(span: Span, message: impl Into<String>) -> RuntimeError {
-    RuntimeError {
+fn error(code: DiagnosticCode, span: Span, message: impl Into<String>) -> Box<RuntimeError> {
+    Box::new(RuntimeError {
+        code,
         span,
         message: message.into(),
-    }
+    })
 }
 
 struct Scope<'a> {
@@ -73,6 +74,7 @@ impl<'a> Scope<'a> {
                 .is_some()
             {
                 return Err(error(
+                    DiagnosticCode::DuplicateDeclaration,
                     constant.span,
                     format!("duplicate constant {}", constant.name),
                 ));
@@ -84,6 +86,7 @@ impl<'a> Scope<'a> {
                 .is_some()
             {
                 return Err(error(
+                    DiagnosticCode::DuplicateDeclaration,
                     declaration.span,
                     format!("duplicate or conflicting declaration {}", declaration.name),
                 ));
@@ -99,10 +102,16 @@ impl<'a> Scope<'a> {
     fn variable(&self, name: &str, span: Span) -> Checked<&Declaration> {
         match self.symbols.get(name) {
             Some(Symbol::Variable(declaration)) => Ok(declaration),
-            Some(Symbol::Constant(_)) => {
-                Err(error(span, format!("constant {name} cannot be assigned")))
-            }
-            None => Err(error(span, format!("unknown variable {name}"))),
+            Some(Symbol::Constant(_)) => Err(error(
+                DiagnosticCode::TypeMismatch,
+                span,
+                format!("constant {name} cannot be assigned"),
+            )),
+            None => Err(error(
+                DiagnosticCode::UnknownVariable,
+                span,
+                format!("unknown variable {name}"),
+            )),
         }
     }
 
@@ -114,6 +123,7 @@ impl<'a> Scope<'a> {
     ) -> Checked<()> {
         if declaration.dimensions.len() != indexes.len() {
             return Err(error(
+                DiagnosticCode::ArrayIndex,
                 span,
                 format!(
                     "expected {} array index(es), received {}",
@@ -124,7 +134,11 @@ impl<'a> Scope<'a> {
         }
         for index in indexes {
             if !self.expression(index)?.accepts(Type::Integer) {
-                return Err(error(index.span(), "integer value required"));
+                return Err(error(
+                    DiagnosticCode::TypeMismatch,
+                    index.span(),
+                    "integer value required",
+                ));
             }
         }
         Ok(())
@@ -133,6 +147,7 @@ impl<'a> Scope<'a> {
     fn target(&self, target: &LValue, counters: &[String]) -> Checked<Type> {
         if counters.contains(&target.name) {
             return Err(error(
+                DiagnosticCode::TypeMismatch,
                 target.span,
                 format!(
                     "counted-loop variable {} cannot be modified in its body",
@@ -175,9 +190,11 @@ impl<'a> Scope<'a> {
                     Ok(Known(declaration.ty))
                 }
                 Some(Symbol::Constant(constant)) => Ok(Known(value_type(&constant.value))),
-                None if !self.routines.contains_key(name) => {
-                    Err(error(*span, format!("unknown variable or constant {name}")))
-                }
+                None if !self.routines.contains_key(name) => Err(error(
+                    DiagnosticCode::UnknownVariable,
+                    *span,
+                    format!("unknown variable or constant {name}"),
+                )),
                 None => match self.call(name, &[], false, *span, &[])? {
                     RoutineKind::Function(ty) => Ok(Known(ty)),
                     RoutineKind::Procedure => unreachable!(),
@@ -185,7 +202,11 @@ impl<'a> Scope<'a> {
             },
             Expression::Index(name, indexes, span) => {
                 let Some(Symbol::Variable(declaration)) = self.symbols.get(name.as_str()) else {
-                    return Err(error(*span, format!("unknown variable {name}")));
+                    return Err(error(
+                        DiagnosticCode::UnknownVariable,
+                        *span,
+                        format!("unknown variable {name}"),
+                    ));
                 };
                 self.indexes(declaration, indexes, *span)?;
                 Ok(Known(declaration.ty))
@@ -193,13 +214,18 @@ impl<'a> Scope<'a> {
             Expression::Call(name, arguments, span) if is_builtin(name) => {
                 if arguments.len() != 1 {
                     return Err(error(
+                        DiagnosticCode::Arguments,
                         *span,
                         format!("built-in function {name} expects one argument"),
                     ));
                 }
                 let argument = self.expression(&arguments[0])?;
                 if !argument.numeric() {
-                    return Err(error(arguments[0].span(), "numeric value required"));
+                    return Err(error(
+                        DiagnosticCode::TypeMismatch,
+                        arguments[0].span(),
+                        "numeric value required",
+                    ));
                 }
                 Ok(match name.as_str() {
                     "Α_Μ" => Known(Type::Integer),
@@ -221,13 +247,18 @@ impl<'a> Scope<'a> {
                 let ty = self.expression(value)?;
                 if operator == "ΟΧΙ" {
                     if !ty.accepts(Type::Logical) {
-                        return Err(error(*span, "condition must have logical type"));
+                        return Err(error(
+                            DiagnosticCode::TypeMismatch,
+                            *span,
+                            "condition must have logical type",
+                        ));
                     }
                     Ok(Known(Type::Logical))
                 } else if ty.numeric() {
                     Ok(ty)
                 } else {
                     Err(error(
+                        DiagnosticCode::TypeMismatch,
                         *span,
                         format!("unary {operator} requires a numeric value"),
                     ))
@@ -243,7 +274,11 @@ impl<'a> Scope<'a> {
                 let right_type = self.expression(right)?;
                 if matches!(operator.as_str(), "ΚΑΙ" | "Ή") {
                     if !left_type.accepts(Type::Logical) || !right_type.accepts(Type::Logical) {
-                        return Err(error(*span, "logical operators require logical values"));
+                        return Err(error(
+                            DiagnosticCode::TypeMismatch,
+                            *span,
+                            "logical operators require logical values",
+                        ));
                     }
                     return Ok(Known(Type::Logical));
                 }
@@ -253,12 +288,20 @@ impl<'a> Scope<'a> {
                 }
                 if matches!(operator.as_str(), "DIV" | "MOD") {
                     if !left_type.accepts(Type::Integer) || !right_type.accepts(Type::Integer) {
-                        return Err(error(*span, "integer value required"));
+                        return Err(error(
+                            DiagnosticCode::TypeMismatch,
+                            *span,
+                            "integer value required",
+                        ));
                     }
                     return Ok(Known(Type::Integer));
                 }
                 if !left_type.numeric() || !right_type.numeric() {
-                    return Err(error(*span, "numeric value required"));
+                    return Err(error(
+                        DiagnosticCode::TypeMismatch,
+                        *span,
+                        "numeric value required",
+                    ));
                 }
                 if operator == "/"
                     || matches!(
@@ -302,12 +345,14 @@ impl<'a> Scope<'a> {
     ) -> Checked<()> {
         if !left.compatible(right) {
             return Err(error(
+                DiagnosticCode::TypeMismatch,
                 span,
                 "comparison requires values of compatible types",
             ));
         }
         if matches!(left, ExprType::Known(Type::Logical)) && !matches!(operator, "=" | "<>") {
             return Err(error(
+                DiagnosticCode::TypeMismatch,
                 span,
                 "logical values support only equality and inequality comparisons",
             ));
@@ -325,6 +370,7 @@ impl<'a> Scope<'a> {
     ) -> Checked<RoutineKind> {
         let routine = self.routines.get(name).ok_or_else(|| {
             error(
+                DiagnosticCode::UnknownRoutine,
                 span,
                 format!(
                     "unknown {} {name}",
@@ -334,6 +380,7 @@ impl<'a> Scope<'a> {
         })?;
         if procedure != matches!(routine.kind, RoutineKind::Procedure) {
             return Err(error(
+                DiagnosticCode::UnknownRoutine,
                 span,
                 format!(
                     "{name} is not a {}",
@@ -343,6 +390,7 @@ impl<'a> Scope<'a> {
         }
         if arguments.len() != routine.parameters.len() {
             return Err(error(
+                DiagnosticCode::Arguments,
                 span,
                 format!(
                     "{} expects {} argument(s), received {}",
@@ -359,6 +407,7 @@ impl<'a> Scope<'a> {
                 .find(|item| item.name == *parameter)
                 .ok_or_else(|| {
                     error(
+                        DiagnosticCode::ParameterDeclaration,
                         routine.span,
                         format!("parameter {parameter} is not declared"),
                     )
@@ -366,6 +415,7 @@ impl<'a> Scope<'a> {
             if let Expression::Name(actual, actual_span) = argument {
                 if procedure && counters.contains(actual) {
                     return Err(error(
+                        DiagnosticCode::TypeMismatch,
                         *actual_span,
                         "a counted-loop variable cannot be passed as procedure output",
                     ));
@@ -378,6 +428,7 @@ impl<'a> Scope<'a> {
                         || actual_declaration.dimensions != declaration.dimensions
                     {
                         return Err(error(
+                            DiagnosticCode::Arguments,
                             *actual_span,
                             format!(
                                 "array argument for {parameter} has type or dimensions incompatible with its declaration"
@@ -389,6 +440,7 @@ impl<'a> Scope<'a> {
             }
             if !declaration.dimensions.is_empty() {
                 return Err(error(
+                    DiagnosticCode::Arguments,
                     argument.span(),
                     format!("array argument required for {parameter}"),
                 ));
@@ -396,6 +448,7 @@ impl<'a> Scope<'a> {
             let actual = self.expression(argument)?;
             if !actual.accepts(declaration.ty) {
                 return Err(error(
+                    DiagnosticCode::Arguments,
                     argument.span(),
                     format!(
                         "argument for {parameter} must have type {}",
@@ -409,7 +462,11 @@ impl<'a> Scope<'a> {
 
     fn condition(&self, expression: &Expression) -> Checked<()> {
         if !self.expression(expression)?.accepts(Type::Logical) {
-            return Err(error(expression.span(), "condition must have logical type"));
+            return Err(error(
+                DiagnosticCode::TypeMismatch,
+                expression.span(),
+                "condition must have logical type",
+            ));
         }
         Ok(())
     }
@@ -419,6 +476,7 @@ impl<'a> Scope<'a> {
             match statement {
                 Statement::Read { span, .. } | Statement::Write { span, .. } if self.function => {
                     return Err(error(
+                        DiagnosticCode::TypeMismatch,
                         *span,
                         "input and output statements are not allowed in functions",
                     ));
@@ -432,6 +490,7 @@ impl<'a> Scope<'a> {
                     let actual = self.expression(value)?;
                     if !actual.accepts(expected) {
                         return Err(error(
+                            DiagnosticCode::TypeMismatch,
                             *span,
                             format!("value cannot be assigned to {}", type_name_for(expected)),
                         ));
@@ -488,6 +547,7 @@ impl<'a> Scope<'a> {
                                     for bound in [start, end] {
                                         if !selected.compatible(self.expression(bound)?) {
                                             return Err(error(
+                                                DiagnosticCode::TypeMismatch,
                                                 bound.span(),
                                                 "comparison requires values of compatible types",
                                             ));
@@ -529,6 +589,7 @@ impl<'a> Scope<'a> {
                 } => {
                     if counters.contains(variable) {
                         return Err(error(
+                            DiagnosticCode::TypeMismatch,
                             *span,
                             "a counted-loop variable cannot be reused in a nested loop",
                         ));
@@ -536,14 +597,22 @@ impl<'a> Scope<'a> {
                     let declaration = self.variable(variable, *span)?;
                     self.indexes(declaration, &[], *span)?;
                     if !matches!(declaration.ty, Type::Integer | Type::Real) {
-                        return Err(error(*span, "the ΓΙΑ control variable must be numeric"));
+                        return Err(error(
+                            DiagnosticCode::TypeMismatch,
+                            *span,
+                            "the ΓΙΑ control variable must be numeric",
+                        ));
                     }
                     for bound in [start, end, step] {
                         let ty = self.expression(bound)?;
                         if (declaration.ty == Type::Integer && !ty.accepts(Type::Integer))
                             || !ty.numeric()
                         {
-                            return Err(error(bound.span(), "numeric loop bounds required"));
+                            return Err(error(
+                                DiagnosticCode::TypeMismatch,
+                                bound.span(),
+                                "numeric loop bounds required",
+                            ));
                         }
                     }
                     counters.push(variable.clone());

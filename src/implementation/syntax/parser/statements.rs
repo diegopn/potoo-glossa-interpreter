@@ -15,6 +15,13 @@ impl Parser {
         let mut statements = Vec::new();
         loop {
             self.skip_newlines();
+            if self.editor
+                && (matches!(self.current().kind, TokenKind::End)
+                    || matches!(&self.current().kind, TokenKind::Word(word)
+                    if word.starts_with("ΤΕΛΟΣ_") || word == "ΔΙΑΔΙΚΑΣΙΑ" || word == "ΣΥΝΑΡΤΗΣΗ"))
+            {
+                return Ok(statements);
+            }
             if matches!(self.current().kind, TokenKind::End) {
                 return self.diagnostic("unexpected end of source inside a block");
             }
@@ -26,11 +33,15 @@ impl Parser {
         }
     }
 
-    fn statement(&mut self) -> Result<Statement, Vec<Diagnostic>> {
+    pub(super) fn statement(&mut self) -> Result<Statement, Vec<Diagnostic>> {
         self.skip_newlines();
         match &self.current().kind {
             TokenKind::Word(word) if word == "ΔΙΑΒΑΣΕ" => self.read_statement(),
-            TokenKind::Word(word) if word == "ΓΡΑΨΕ" => self.write_statement(),
+            TokenKind::Word(word)
+                if word == crate::implementation::language_info::OUTPUT_COMMAND =>
+            {
+                self.write_statement()
+            }
             TokenKind::Word(word) if word == "ΑΝ" => self.if_statement(),
             TokenKind::Word(word) if word == "ΕΠΙΛΕΞΕ" => self.select_statement(),
             TokenKind::Word(word) if word == "ΟΣΟ" => self.while_statement(),
@@ -236,7 +247,7 @@ impl Parser {
     fn assignment_statement(&mut self) -> Result<Statement, Vec<Diagnostic>> {
         let target = self.lvalue()?;
         let span = target.span;
-        self.take_symbol("<-")?;
+        self.take_symbol(crate::ASSIGNMENT_OPERATOR)?;
         let value = self.expression(0)?;
         self.end_line()?;
         Ok(Statement::Assign {
@@ -275,7 +286,7 @@ impl Parser {
         Ok(arguments)
     }
 
-    fn lvalue(&mut self) -> Result<LValue, Vec<Diagnostic>> {
+    pub(super) fn lvalue(&mut self) -> Result<LValue, Vec<Diagnostic>> {
         let (name, span) = self.take_identifier()?;
         let indexes = if self.symbol_is("[") {
             self.advance();
