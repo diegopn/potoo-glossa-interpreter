@@ -61,6 +61,7 @@ impl Parser {
         self.advance();
         self.end_line()?;
         let mut constants = Vec::new();
+        let mut names = std::collections::HashSet::new();
         loop {
             self.skip_newlines();
             if self.word_is("ΜΕΤΑΒΛΗΤΕΣ")
@@ -95,10 +96,7 @@ impl Parser {
                 Err(error) => return Err(error),
             };
             self.end_line()?;
-            if constants
-                .iter()
-                .any(|constant: &Constant| constant.name == name)
-            {
+            if !names.insert(name.clone()) {
                 return Err(vec![Diagnostic {
                     code: crate::DiagnosticCode::DuplicateDeclaration,
                     kind: crate::DiagnosticKind::Syntax,

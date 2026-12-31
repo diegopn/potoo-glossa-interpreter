@@ -30,11 +30,19 @@ impl EditorProgram {
     /// Classifies a line with the same lexical rules and scopes as the parser.
     /// Unrecognizable or incomplete lines may return `None`.
     pub fn editor_line(&self, source: &str, line: usize) -> Option<EditorLine> {
-        let lines: Vec<_> = source.split('\n').collect();
-        let (first, end) = logical_bounds(&lines, line)?;
-        let logical = lines[first..end].join("\n");
+        self.editor_line_with_scope(source, line)
+            .map(|(item, _)| item)
+    }
+
+    fn editor_line_with_scope(
+        &self,
+        source: &str,
+        line: usize,
+    ) -> Option<(EditorLine, EditorScope)> {
+        let (first, logical) = logical_source(source, line)?;
+        let end = first + logical.split('\n').count();
         // A partially typed literal must not hide the leading construct.
-        let mut text = logical.as_str();
+        let mut text = logical;
         let tokens = loop {
             match source_tokens(text) {
                 Ok(tokens) => break tokens,
@@ -131,12 +139,15 @@ impl EditorProgram {
         } else {
             word.clone()
         };
-        Some(EditorLine {
-            kind,
-            name,
-            first_line: first + 1,
-            last_line: end,
-        })
+        Some((
+            EditorLine {
+                kind,
+                name,
+                first_line: first + 1,
+                last_line: end,
+            },
+            scope,
+        ))
     }
 }
 
@@ -159,11 +170,12 @@ impl EditorProgram {
     pub fn editor_identifiers_at(&self, source: &str, line: usize) -> Vec<String> {
         let scope = self.editor_scope(line);
         let mut seen = std::collections::HashSet::new();
+        let lines: Vec<_> = source.split('\n').collect();
         self.editor_routines()
             .iter()
             .map(|routine| routine.span)
             .chain(scope.symbols.iter().map(|symbol| symbol.span))
-            .filter_map(|span| editor_spelling(source, span))
+            .filter_map(|span| spelling_in_line(lines.get(span.line.checked_sub(1)?)?, span.column))
             .filter(|name| seen.insert(syntax::canonical(name)))
             .map(str::to_owned)
             .collect()
@@ -172,10 +184,16 @@ impl EditorProgram {
     /// Resolve the declarations and parameters associated with this line.
     /// The recovered program supports incomplete source without becoming executable.
     pub fn editor_analysis(&self, source: &str, line: usize) -> Option<EditorAnalysis> {
-        let item = self.editor_line(source, line)?;
-        let scope = self.editor_scope(line);
+        let (item, scope) = self.editor_line_with_scope(source, line)?;
+        let lines = std::cell::OnceCell::new();
+        let spelling_at = |span: Span| {
+            let line = lines
+                .get_or_init(|| source.split('\n').collect::<Vec<_>>())
+                .get(span.line.checked_sub(1)?)?;
+            spelling_in_line(line, span.column)
+        };
         let spelling = |mut symbol: EditorSymbol| {
-            symbol.name = editor_spelling(source, symbol.span)?.to_owned();
+            symbol.name = spelling_at(symbol.span)?.to_owned();
             Some(symbol)
         };
         let raw = source.lines().nth(item.first_line.checked_sub(1)?)?;
@@ -193,12 +211,16 @@ impl EditorProgram {
         match item.kind {
             Function | Procedure => {
                 if let Some(routine) = scope.routine {
-                    result.name = editor_spelling(source, routine.span).map(str::to_owned);
+                    result.name = spelling_at(routine.span).map(str::to_owned);
                     result.return_type = routine.result;
+                    let mut symbols = HashMap::new();
+                    for symbol in &scope.symbols {
+                        symbols.entry(symbol.name.as_str()).or_insert(symbol);
+                    }
                     result.parameters = routine
                         .parameters
                         .iter()
-                        .filter_map(|name| scope.symbols.iter().find(|symbol| symbol.name == *name))
+                        .filter_map(|name| symbols.get(name.as_str()).copied())
                         .cloned()
                         .filter_map(spelling)
                         .collect();
@@ -247,7 +269,7 @@ pub fn editor_regions(source: &str, cancelled: &dyn Fn() -> bool) -> Option<Vec<
         }
         let mut byte = 0;
         let mut character = 0;
-        let _ = syntax::lex_regions(line, |range, literal, closed| {
+        syntax::lex_for_regions(line, cancelled, |range, literal, closed| {
             character += line[byte..range.start].chars().count();
             let start = character;
             character += line[range.clone()].chars().count();
@@ -261,7 +283,7 @@ pub fn editor_regions(source: &str, cancelled: &dyn Fn() -> bool) -> Option<Vec<
                 },
                 closed,
             });
-        });
+        })?;
         base += line.chars().count() + 1;
     }
     (!cancelled()).then_some(result)
@@ -277,10 +299,13 @@ pub struct EditorCall {
 /// Returns the logical statement containing a physical line. Comments and
 /// continuation markers follow the same lexer rules as the parser.
 pub fn editor_statement(source: &str, line: usize) -> Option<String> {
-    let lines: Vec<_> = source.split('\n').collect();
-    let (first, end) = logical_bounds(&lines, line)?;
+    let (_, logical) = logical_source(source, line)?;
+    statement_from_logical(logical)
+}
+
+fn statement_from_logical(logical: &str) -> Option<String> {
     let mut statement = String::new();
-    for (index, raw) in lines[first..end].iter().enumerate() {
+    for (index, raw) in logical.split('\n').enumerate() {
         let mut comments = Vec::new();
         let _ = syntax::lex_regions(raw, |range, literal, _| {
             if !literal {
@@ -324,19 +349,32 @@ pub fn editor_statement(source: &str, line: usize) -> Option<String> {
     Some(statement)
 }
 
-fn logical_bounds(lines: &[&str], line: usize) -> Option<(usize, usize)> {
+fn logical_source(source: &str, line: usize) -> Option<(usize, &str)> {
     let mut first = line.checked_sub(1)?;
-    if first >= lines.len() {
-        return None;
-    }
-    while first > 0 && lines[first].trim_start().starts_with('&') {
+    let mut start = if first == 0 {
+        0
+    } else {
+        source.match_indices('\n').nth(first - 1)?.0 + 1
+    };
+    while first > 0
+        && source[start..]
+            .split('\n')
+            .next()?
+            .trim_start()
+            .starts_with('&')
+    {
+        start = source[..start - 1].rfind('\n').map_or(0, |index| index + 1);
         first -= 1;
     }
-    let mut end = first + 1;
-    while end < lines.len() && lines[end].trim_start().starts_with('&') {
-        end += 1;
+    let mut lines = source[start..].split('\n');
+    let mut end = start + lines.next()?.len();
+    for raw in lines {
+        if !raw.trim_start().starts_with('&') {
+            break;
+        }
+        end += 1 + raw.len();
     }
-    Some((first, end))
+    Some((first, &source[start..end]))
 }
 
 /// Inspects calls and input using native tokens. An unfinished argument list
@@ -440,9 +478,10 @@ pub struct EditorExpression {
 /// the one-based character position of the statement on its first line.
 /// Incomplete statements return a value only when their expression parses.
 pub fn editor_expression(source: &str, line: usize, column: usize) -> Option<EditorExpression> {
-    let lines: Vec<_> = source.split('\n').collect();
-    let (first, _) = logical_bounds(&lines, line)?;
-    let start = lines[first]
+    let (_, logical) = logical_source(source, line)?;
+    let start = logical
+        .split('\n')
+        .next()?
         .chars()
         .take_while(|c| c.is_whitespace())
         .count()
@@ -450,7 +489,7 @@ pub fn editor_expression(source: &str, line: usize, column: usize) -> Option<Edi
     if column != start {
         return None;
     }
-    let statement = editor_statement(source, line)?;
+    let statement = statement_from_logical(logical)?;
     let (text, target) = syntax::inspect_editor_expression(&statement)?;
     let integer_range = text.as_deref().and_then(first_integer);
     Some(EditorExpression {
@@ -479,7 +518,11 @@ fn first_integer(source: &str) -> Option<std::ops::Range<usize>> {
 /// Columns count Unicode characters and start at one.
 pub fn editor_spelling(source: &str, span: crate::Span) -> Option<&str> {
     let line = source.split('\n').nth(span.line.checked_sub(1)?)?;
-    let start = line.char_indices().nth(span.column.checked_sub(1)?)?.0;
+    spelling_in_line(line, span.column)
+}
+
+fn spelling_in_line(line: &str, column: usize) -> Option<&str> {
+    let start = line.char_indices().nth(column.checked_sub(1)?)?.0;
     if line[..start]
         .chars()
         .next_back()
@@ -509,16 +552,17 @@ pub enum EditorTokenKind {
 /// errors. Cancellation returns `None`.
 pub fn editor_tokens(source: &str, cancelled: &dyn Fn() -> bool) -> Option<Vec<EditorToken>> {
     let mut result = Vec::new();
+    let mut tokens = Vec::new();
     let mut base = 0;
     for raw in source.split_inclusive('\n') {
         if cancelled() {
             return None;
         }
         let line = raw.strip_suffix('\n').unwrap_or(raw);
-        let tokens = syntax::editor_lex(line, cancelled)?;
+        syntax::editor_lex_into(line, cancelled, &mut tokens)?;
         let mut characters = line.char_indices();
         let (mut character, mut byte) = (0, 0);
-        for token in tokens {
+        for token in tokens.drain(..) {
             if cancelled() {
                 return None;
             }

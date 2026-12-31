@@ -35,3 +35,17 @@ fn cancellation_interrupts_long_tokens() {
     };
     assert!(editor_tokens(&"α".repeat(100_000), &cancelled).is_none());
 }
+
+#[test]
+fn literals_do_not_change_following_unicode_offsets() {
+    let source = "ΓΡΑΨΕ 'é🧮''α' ΑΝ\nΑΝ 'unfinished\nΔΙΑΒΑΣΕ τιμή";
+    assert_eq!(
+        tokens(source),
+        vec![
+            ("ΓΡΑΨΕ".into(), Kind::Keyword),
+            ("ΑΝ".into(), Kind::Keyword),
+            ("ΔΙΑΒΑΣΕ".into(), Kind::Keyword),
+            ("τιμή".into(), Kind::Identifier),
+        ]
+    );
+}

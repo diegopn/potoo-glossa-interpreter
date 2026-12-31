@@ -61,15 +61,44 @@ pub(super) fn lex_regions(
     source: &str,
     region: impl FnMut(std::ops::Range<usize>, bool, bool),
 ) -> Result<Vec<Token>, Vec<Diagnostic>> {
-    lex_with_options(source, region, &|| false, false)
+    lex_with_options(source, region, &|| false, false, true, Vec::new())
 }
 
 pub(in crate::implementation) fn editor_lex(
     source: &str,
     cancelled: &dyn Fn() -> bool,
 ) -> Option<Vec<Token>> {
-    let tokens = lex_with_options(source, |_, _, _| {}, cancelled, true).ok()?;
+    let tokens = lex_with_options(source, |_, _, _| {}, cancelled, true, true, Vec::new()).ok()?;
     (!cancelled()).then_some(tokens)
+}
+
+pub(in crate::implementation) fn lex_for_regions(
+    source: &str,
+    cancelled: &dyn Fn() -> bool,
+    region: impl FnMut(std::ops::Range<usize>, bool, bool),
+) -> Option<()> {
+    match lex_with_options(source, region, cancelled, false, false, Vec::new()) {
+        Err(diagnostics) if diagnostics.is_empty() => None,
+        _ => Some(()),
+    }
+}
+
+pub(in crate::implementation) fn editor_lex_into(
+    source: &str,
+    cancelled: &dyn Fn() -> bool,
+    tokens: &mut Vec<Token>,
+) -> Option<()> {
+    tokens.clear();
+    *tokens = lex_with_options(
+        source,
+        |_, _, _| {},
+        cancelled,
+        true,
+        false,
+        std::mem::take(tokens),
+    )
+    .ok()?;
+    (!cancelled()).then_some(())
 }
 
 fn lex_with_options(
@@ -77,10 +106,11 @@ fn lex_with_options(
     mut region: impl FnMut(std::ops::Range<usize>, bool, bool),
     cancelled: &dyn Fn() -> bool,
     recover: bool,
+    capture_literals: bool,
+    mut tokens: Vec<Token>,
 ) -> Result<Vec<Token>, Vec<Diagnostic>> {
     let trailing_spaces = source.len() - source.trim_end_matches(' ').len();
     let source = &source[..source.len() - trailing_spaces];
-    let mut tokens = Vec::new();
     let mut line = 1;
     let mut column = 1;
     let mut diagnostics = Vec::new();
@@ -147,6 +177,9 @@ fn lex_with_options(
             let mut value = String::new();
             let mut closed = false;
             while let Some(&(_, current)) = characters.peek() {
+                if column % 4096 == 0 && cancelled() {
+                    return Err(Vec::new());
+                }
                 if current == '\n' {
                     break;
                 }
@@ -154,7 +187,9 @@ fn lex_with_options(
                 if current == '\'' {
                     if characters.peek().is_some_and(|(_, next)| *next == '\'') {
                         characters.next();
-                        value.push('\'');
+                        if capture_literals {
+                            value.push('\'');
+                        }
                         column += 2;
                     } else {
                         column += 1;
@@ -164,7 +199,9 @@ fn lex_with_options(
                 } else if current == '\n' {
                     break;
                 } else {
-                    value.push(current);
+                    if capture_literals {
+                        value.push(current);
+                    }
                     column += 1;
                 }
             }

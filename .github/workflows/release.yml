@@ -50,7 +50,7 @@ jobs:
       - run: cargo test --locked --all-targets
       - run: cargo build --release --locked --target ${{ matrix.target }} --bin potoo-glossa
       - name: Package Unix archive
-        if: runner.os != 'Windows'
+        if: runner.os == 'Linux'
         shell: bash
         run: |
           set -euo pipefail
@@ -71,9 +71,21 @@ jobs:
           Copy-Item "LICENSE" -Destination $bundle
           Compress-Archive -Path $bundle -DestinationPath "$bundle.zip"
       - name: Attest release archive
+        id: attest
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
         with:
           subject-path: potoo-glossa-interpreter-${{ github.ref_name }}-${{ matrix.target }}.${{ runner.os == 'Windows' && 'zip' || 'tar.gz' }}
+      - name: Verify release archive identity
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ARCHIVE: potoo-glossa-interpreter-${{ github.ref_name }}-${{ matrix.target }}.${{ runner.os == 'Windows' && 'zip' || 'tar.gz' }}
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          set -euo pipefail
+          gh attestation verify "$ARCHIVE" --bundle "$BUNDLE" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+            --source-ref "refs/tags/$GITHUB_REF_NAME" --source-digest "$GITHUB_SHA"
       - uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.target }}
