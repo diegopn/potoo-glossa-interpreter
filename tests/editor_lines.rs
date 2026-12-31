@@ -52,3 +52,26 @@ fn resolved_editor_analysis_preserves_scope_spelling_and_calls() {
     assert_eq!(call.member, "G");
     assert_eq!(call.arguments, ["x", "a[1, 2]"]);
 }
+
+#[test]
+fn logical_lines_keep_comments_continuations_and_document_edges() {
+    let source = "ΓΡΑΨΕ 0\n  ΓΡΑΨΕ 'a!b', ! comentário\n  & x\nΓΡΑΨΕ 2\n";
+    let first = potoo_glossa_interpreter::editor_statement(source, 2).unwrap();
+    assert_eq!(
+        potoo_glossa_interpreter::editor_statement(source, 3),
+        Some(first.clone())
+    );
+    assert!(first.contains("'a!b'"));
+    assert!(!first.contains("comentário"));
+    assert!(first.ends_with(" x"));
+    assert_eq!(
+        potoo_glossa_interpreter::editor_statement(source, 4).as_deref(),
+        Some("ΓΡΑΨΕ 2")
+    );
+    assert_eq!(
+        potoo_glossa_interpreter::editor_statement(source, 5).as_deref(),
+        Some("")
+    );
+    assert!(potoo_glossa_interpreter::editor_statement(source, 0).is_none());
+    assert!(potoo_glossa_interpreter::editor_statement(source, 6).is_none());
+}

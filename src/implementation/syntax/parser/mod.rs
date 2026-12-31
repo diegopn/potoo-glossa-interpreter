@@ -6,7 +6,7 @@ mod statements;
 
 #[derive(Clone)]
 struct Parser {
-    tokens: Vec<Token>,
+    tokens: Arc<Vec<Token>>,
     index: usize,
     block_depth: usize,
     expression_depth: usize,
@@ -17,7 +17,7 @@ struct Parser {
 impl Parser {
     fn new(tokens: Vec<Token>) -> Self {
         Self {
-            tokens,
+            tokens: Arc::new(tokens),
             index: 0,
             block_depth: 0,
             expression_depth: 0,

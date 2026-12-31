@@ -28,3 +28,25 @@ fn reports_native_regions_in_unicode_and_incomplete_source() {
     );
     assert!(editor_regions(source, &|| true).is_none());
 }
+
+#[test]
+fn cancellation_interrupts_a_long_literal() {
+    let source = format!("'{}'", "é🧮".repeat(100_000));
+    let calls = std::cell::Cell::new(0);
+    let cancelled = || {
+        calls.set(calls.get() + 1);
+        calls.get() > 5
+    };
+    assert!(editor_regions(&source, &cancelled).is_none());
+}
+
+#[test]
+fn cancellation_is_preserved_even_when_the_next_poll_is_false() {
+    let calls = std::cell::Cell::new(0);
+    let cancelled = || {
+        calls.set(calls.get() + 1);
+        calls.get() == 2
+    };
+    assert!(editor_regions("'x'", &cancelled).is_none());
+    assert!(editor_regions("'unfinished", &|| false).is_some());
+}

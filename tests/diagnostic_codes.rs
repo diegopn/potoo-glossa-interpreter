@@ -80,3 +80,15 @@ fn runtime_codes_cover_value_dependent_errors() {
         }
     }
 }
+
+#[test]
+fn duplicate_constants_are_reported_after_many_declarations() {
+    let declarations = (0..2_000)
+        .map(|index| format!("Name{index} = {index}\n"))
+        .collect::<String>();
+    let source =
+        format!("ΠΡΟΓΡΑΜΜΑ P\nΣΤΑΘΕΡΕΣ\n{declarations}NAME0 = 1\nΑΡΧΗ\nΤΕΛΟΣ_ΠΡΟΓΡΑΜΜΑΤΟΣ");
+    let errors = parse(&source).unwrap_err();
+    assert_eq!(errors[0].code, Code::DuplicateDeclaration);
+    assert_eq!(errors[0].span.line, 2_003);
+}
